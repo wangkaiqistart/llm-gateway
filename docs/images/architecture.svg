@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="620" viewBox="0 0 1100 620" role="img" aria-labelledby="title desc">
+  <title id="title">Unified LLM Gateway architecture</title>
+  <desc id="desc">Client requests enter FastAPI, pass through gateway orchestration, and are routed to multiple upstream providers while usage is recorded.</desc>
+  <defs>
+    <marker id="arrow" markerWidth="10" markerHeight="10" refX="9" refY="3" orient="auto" markerUnits="strokeWidth">
+      <path d="M0,0 L0,6 L9,3 z" fill="#475569"/>
+    </marker>
+    <style>
+      .title { font: 700 27px sans-serif; fill: #0f172a; }
+      .label { font: 600 17px sans-serif; fill: #0f172a; }
+      .small { font: 14px sans-serif; fill: #475569; }
+      .box { stroke: #334155; stroke-width: 2; rx: 14; }
+      .line { stroke: #475569; stroke-width: 2.5; fill: none; marker-end: url(#arrow); }
+    </style>
+  </defs>
+  <rect width="1100" height="620" fill="#f8fafc"/>
+  <text x="550" y="48" text-anchor="middle" class="title">Unified LLM Gateway Architecture</text>
+
+  <rect x="380" y="78" width="340" height="72" class="box" fill="#dbeafe"/>
+  <text x="550" y="108" text-anchor="middle" class="label">Client / Agent / OpenAI SDK</text>
+  <text x="550" y="132" text-anchor="middle" class="small">OpenAI Compatible HTTP + SSE</text>
+
+  <rect x="320" y="190" width="460" height="88" class="box" fill="#ede9fe"/>
+  <text x="550" y="223" text-anchor="middle" class="label">FastAPI API Layer</text>
+  <text x="550" y="249" text-anchor="middle" class="small">Authentication · Rate Limit · Validation · Error Mapping</text>
+
+  <rect x="280" y="320" width="540" height="94" class="box" fill="#dcfce7"/>
+  <text x="550" y="355" text-anchor="middle" class="label">Gateway Service</text>
+  <text x="550" y="382" text-anchor="middle" class="small">Prompt Injection · Model Routing · Retry · Fallback · Structured Output</text>
+
+  <line x1="550" y1="150" x2="550" y2="190" class="line"/>
+  <line x1="550" y1="278" x2="550" y2="320" class="line"/>
+
+  <rect x="55" y="470" width="220" height="82" class="box" fill="#ffedd5"/>
+  <text x="165" y="503" text-anchor="middle" class="label">Model Router</text>
+  <text x="165" y="528" text-anchor="middle" class="small">Aliases · Weights · Circuit Breaker</text>
+
+  <rect x="315" y="470" width="220" height="82" class="box" fill="#ffedd5"/>
+  <text x="425" y="503" text-anchor="middle" class="label">Upstream Client</text>
+  <text x="425" y="528" text-anchor="middle" class="small">OpenAI-compatible Providers</text>
+
+  <rect x="575" y="470" width="220" height="82" class="box" fill="#ffedd5"/>
+  <text x="685" y="503" text-anchor="middle" class="label">Prompt Repository</text>
+  <text x="685" y="528" text-anchor="middle" class="small">Jinja2 · Versions · SQLite</text>
+
+  <rect x="835" y="470" width="220" height="82" class="box" fill="#ffedd5"/>
+  <text x="945" y="503" text-anchor="middle" class="label">Usage Repository</text>
+  <text x="945" y="528" text-anchor="middle" class="small">Tokens · Cost · Latency · Checkpoints</text>
+
+  <line x1="370" y1="414" x2="165" y2="470" class="line"/>
+  <line x1="480" y1="414" x2="425" y2="470" class="line"/>
+  <line x1="620" y1="414" x2="685" y2="470" class="line"/>
+  <line x1="730" y1="414" x2="945" y2="470" class="line"/>
+</svg>

@@ -1,0 +1,18 @@
+# 本地配置与密钥：从 .env.example / gateway.example.yaml 复制后填写，不提交
+.env
+gateway.yaml
+
+# SQLite 数据库（用量记录、Prompt 模板、流式检查点正文）
+data/
+
+# 构建产物
+dist/
+build/
+*.egg-info/
+
+# Python 环境与工具缓存
+.venv/
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+.coverage

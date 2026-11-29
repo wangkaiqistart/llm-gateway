@@ -1,0 +1,125 @@
+# ============================================================================
+# 应用入口模块：组装 FastAPI 应用，把各个组件创建出来并挂到 app.state 上。
+#
+# 启动方式：uvicorn app.main:app，uvicorn 会导入本模块底部的全局变量 app。
+#
+# 组件依赖关系（在 lifespan 中按顺序创建）：
+#   GatewayConfig ─┬─► PromptRepository   Prompt 模板存储与渲染（SQLite）
+#                  ├─► UsageRepository    用量 / 成本 / 流式检查点记录（SQLite，与上面共用一个库文件）
+#                  ├─► ModelRouter        模型别名 → 候选路由，熔断状态
+#                  ├─► UpstreamClient     调用上游供应商的 HTTP 客户端
+#                  ├─► InMemoryRateLimiter 入口限流
+#                  └─► GatewayService     核心编排，组合上面的组件完成一次请求
+#
+# create_app 做成工厂函数而不是直接创建全局应用，是为了让测试可以传入自定义配置和
+# 模拟的 HTTP 客户端（httpx.MockTransport），不需要真的去请求上游供应商。
+# ============================================================================
+
+from __future__ import annotations
+
+import logging
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+import httpx
+from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+
+from app import __version__
+from app.api.routes import router
+from app.config import GatewayConfig, load_config
+from app.core.errors import GatewayError, gateway_error_handler
+from app.core.rate_limit import InMemoryRateLimiter
+from app.services.gateway import GatewayService
+from app.services.prompts import PromptRepository
+from app.services.router import ModelRouter
+from app.services.upstream import UpstreamClient
+from app.services.usage import UsageRepository
+
+# 全局日志配置：INFO 级别，格式为“时间 级别 日志器名称 消息”
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s %(levelname)s %(name)s %(message)s",
+)
+
+
+# 创建并返回 FastAPI 应用。
+# 参数：
+#   config       网关配置；不传则调用 load_config() 从 YAML 文件加载
+#   http_client  可选的 httpx.AsyncClient；测试时传入带 MockTransport 的客户端，
+#                生产环境不传，由 UpstreamClient 自己创建
+# 返回值：配置好路由、异常处理器和生命周期钩子的 FastAPI 实例
+def create_app(
+    config: GatewayConfig | None = None,
+    *,
+    http_client: httpx.AsyncClient | None = None,
+) -> FastAPI:
+    # 配置在创建应用时就加载，配置错误会在导入阶段直接报错（快速失败）
+    gateway_config = config or load_config()
+
+    # lifespan（生命周期）钩子：yield 之前的代码在服务启动时执行，yield 之后的代码在服务关闭时执行。
+    # 数据库初始化、HTTP 连接池创建这类异步资源都应该放在这里，而不是模块导入时执行。
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        database_path = Path(gateway_config.database_url)
+        # 确保数据库所在目录存在（例如 data/），否则 SQLite 无法创建库文件
+        database_path.parent.mkdir(parents=True, exist_ok=True)
+        prompts = PromptRepository(str(database_path))
+        usage = UsageRepository(str(database_path), gateway_config)
+        # 建表（CREATE TABLE IF NOT EXISTS），重复启动不会出错
+        await prompts.initialize()
+        await usage.initialize()
+        model_router = ModelRouter(gateway_config)
+        upstream = UpstreamClient(gateway_config, http_client)
+
+        # 把组件挂到 app.state 上，路由函数和依赖通过 request.app.state.xxx 取用。
+        # 这是一种简单的依赖注入方式：整个应用共享同一份实例（单例）
+        app.state.config = gateway_config
+        app.state.prompts = prompts
+        app.state.usage = usage
+        app.state.model_router = model_router
+        app.state.upstream = upstream
+        app.state.rate_limiter = InMemoryRateLimiter(gateway_config.rate_limit)
+        app.state.gateway = GatewayService(gateway_config, model_router, upstream, prompts, usage)
+        # 服务运行期间停在这里
+        yield
+        # 服务关闭时释放上游 HTTP 连接池
+        await upstream.close()
+
+    app = FastAPI(
+        title="Unified LLM Gateway",
+        version=__version__,
+        description="OpenAI-compatible multi-model gateway for Agent Engineering Platforms.",
+        lifespan=lifespan,
+    )
+    # 注册全局异常处理器：所有 GatewayError 统一转成 OpenAI 风格的错误 JSON
+    app.add_exception_handler(GatewayError, gateway_error_handler)
+
+    # 请求体校验失败时（Pydantic 校验不通过，例如缺少 model 字段），FastAPI 默认返回
+    # {"detail": [...]} 格式。这里改写成 OpenAI 风格的错误对象，让客户端 SDK 能统一解析；
+    # 原始的校验错误列表放在 details 字段里，方便定位是哪个字段出错。
+    @app.exception_handler(RequestValidationError)
+    async def validation_error_handler(_: Request, exc: RequestValidationError) -> JSONResponse:
+        return JSONResponse(
+            {
+                "error": {
+                    "message": "Invalid request",
+                    "type": "invalid_request_error",
+                    "param": None,
+                    "code": "validation_error",
+                    "details": exc.errors(),
+                }
+            },
+            status_code=422,
+        )
+
+    # 挂载 app/api/routes.py 中定义的全部接口
+    app.include_router(router)
+    return app
+
+
+# 模块级应用实例，供 uvicorn app.main:app 使用。
+# 注意：导入本模块时就会执行 load_config()，所以导入前需要确保配置文件可用
+# （找不到 gateway.yaml 时会兜底使用 gateway.example.yaml，见 app/config.py）。
+app = create_app()

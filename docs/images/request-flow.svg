@@ -1,0 +1,57 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="500" viewBox="0 0 1100 500" role="img" aria-labelledby="title desc">
+  <title id="title">LLM Gateway request flow</title>
+  <desc id="desc">A request is authenticated, routed, retried if needed, optionally validated, and recorded before the response is returned.</desc>
+  <defs>
+    <marker id="arrow" markerWidth="10" markerHeight="10" refX="9" refY="3" orient="auto" markerUnits="strokeWidth">
+      <path d="M0,0 L0,6 L9,3 z" fill="#475569"/>
+    </marker>
+    <style>
+      .title { font: 700 27px sans-serif; fill: #0f172a; }
+      .label { font: 600 16px sans-serif; fill: #0f172a; }
+      .small { font: 13px sans-serif; fill: #475569; }
+      .box { stroke: #334155; stroke-width: 2; rx: 12; }
+      .line { stroke: #475569; stroke-width: 2.5; fill: none; marker-end: url(#arrow); }
+      .dash { stroke-dasharray: 7 6; }
+    </style>
+  </defs>
+  <rect width="1100" height="500" fill="#f8fafc"/>
+  <text x="550" y="45" text-anchor="middle" class="title">Request Processing Flow</text>
+
+  <rect x="45" y="105" width="150" height="70" class="box" fill="#dbeafe"/>
+  <text x="120" y="135" text-anchor="middle" class="label">1. Receive</text>
+  <text x="120" y="158" text-anchor="middle" class="small">HTTP request</text>
+
+  <rect x="235" y="105" width="150" height="70" class="box" fill="#ede9fe"/>
+  <text x="310" y="135" text-anchor="middle" class="label">2. Authenticate</text>
+  <text x="310" y="158" text-anchor="middle" class="small">API key + limit</text>
+
+  <rect x="425" y="105" width="150" height="70" class="box" fill="#dcfce7"/>
+  <text x="500" y="135" text-anchor="middle" class="label">3. Prepare</text>
+  <text x="500" y="158" text-anchor="middle" class="small">Prompt + alias</text>
+
+  <rect x="615" y="105" width="150" height="70" class="box" fill="#ffedd5"/>
+  <text x="690" y="135" text-anchor="middle" class="label">4. Route</text>
+  <text x="690" y="158" text-anchor="middle" class="small">Retry + fallback</text>
+
+  <rect x="805" y="105" width="150" height="70" class="box" fill="#fce7f3"/>
+  <text x="880" y="135" text-anchor="middle" class="label">5. Respond</text>
+  <text x="880" y="158" text-anchor="middle" class="small">JSON or SSE</text>
+
+  <line x1="195" y1="140" x2="235" y2="140" class="line"/>
+  <line x1="385" y1="140" x2="425" y2="140" class="line"/>
+  <line x1="575" y1="140" x2="615" y2="140" class="line"/>
+  <line x1="765" y1="140" x2="805" y2="140" class="line"/>
+
+  <rect x="330" y="285" width="190" height="70" class="box" fill="#fee2e2"/>
+  <text x="425" y="315" text-anchor="middle" class="label">Structured Output</text>
+  <text x="425" y="338" text-anchor="middle" class="small">Validate / repair</text>
+
+  <rect x="610" y="285" width="190" height="70" class="box" fill="#e0f2fe"/>
+  <text x="705" y="315" text-anchor="middle" class="label">Usage Ledger</text>
+  <text x="705" y="338" text-anchor="middle" class="small">Tokens / cost / latency</text>
+
+  <line x1="690" y1="175" x2="425" y2="285" class="line dash"/>
+  <line x1="880" y1="175" x2="705" y2="285" class="line dash"/>
+  <line x1="520" y1="320" x2="610" y2="320" class="line dash"/>
+  <text x="550" y="420" text-anchor="middle" class="small">Streaming requests record TTFT and may save optional checkpoints.</text>
+</svg>

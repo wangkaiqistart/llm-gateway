@@ -1,0 +1,223 @@
+# =============================================================================
+# 统一 LLM 网关配置模板
+#
+# 使用方式：
+#   cp gateway.example.yaml gateway.yaml   # 复制后修改 gateway.yaml，本模板保持不动
+#   GATEWAY_CONFIG=gateway.yaml uv run uvicorn app.main:app --port 8000
+#
+# 配置文件查找顺序（app/config.py 的 load_config）：
+#   1. 环境变量 GATEWAY_CONFIG 指定的路径
+#   2. 当前目录下的 gateway.yaml
+#   3. 都没有时，回退使用本模板 gateway.example.yaml
+#
+# 环境变量占位符语法：
+#   ${NAME}           读取环境变量 NAME；未设置时替换为空字符串
+#   ${NAME:-默认值}    读取环境变量 NAME；未设置时使用 :- 后面的默认值
+#   密钥统一放在 .env 中，通过 `set -a; source .env; set +a` 或
+#   docker-compose 的 env_file 加载成环境变量，再由这里的占位符引用。
+#
+# 加载时会用 Pydantic 校验字段类型和取值范围，填错会在启动时直接报错。
+# =============================================================================
+
+# 服务名称，/readyz 就绪检查接口会返回这个值，便于在监控中区分不同实例。
+service_name: unified-llm-gateway
+environment: development
+
+# -----------------------------------------------------------------------------
+# 调用方鉴权：调用网关时必须携带的密钥列表
+# -----------------------------------------------------------------------------
+# - 列表为空（或所有值都为空字符串）时进入开发模式：不校验调用方，
+#   限流按客户端 IP 区分。
+# - 配置了值以后，请求必须带以下任一请求头，否则返回 401：
+#     Authorization: Bearer <key>
+#     X-API-Key: <key>
+# - 可以配置多个 key，便于给不同调用方分配，或在轮换密钥时新旧并存。
+# 生产环境务必设置 GATEWAY_API_KEY。
+api_keys:
+  - ${GATEWAY_API_KEY:-}
+  # - ${GATEWAY_API_KEY_2:-}   # 示例：再加一个调用方密钥
+# 管理接口密钥。生产环境必须配置，且不要与业务 API Key 共用。
+admin_api_keys:
+  - ${GATEWAY_ADMIN_API_KEY:-}
+
+# 用量账本（SQLite）文件路径，记录每次调用的模型、token 数、费用、耗时等。
+# 相对路径以本配置文件所在目录为基准解析。
+database_url: data/gateway.db
+
+# 结构化输出（JSON Schema）校验失败后的修复重试次数，取值 0~3。
+# 模型返回的内容不符合请求中的 schema 时，网关会把校验错误附加到对话里，
+# 让模型重新生成。0 表示不重试，直接返回错误。
+structured_output_retries: 1
+
+# -----------------------------------------------------------------------------
+# 重试：同一条路由（供应商 + 模型）失败后的重试策略
+# -----------------------------------------------------------------------------
+retry:
+  # 每条路由最多尝试几次（含第一次），取值 1~5。
+  # 用完次数仍失败，就降级（fallback）到下一条路由。
+  max_attempts_per_route: 2
+  # 指数退避（exponential backoff）的基础等待秒数。
+  # 第 n 次重试前等待 base_delay_seconds × 2^(n-1) 秒，
+  # 再乘以 0.75~1.25 的随机系数（jitter，抖动），避免大量请求同时重试。
+  base_delay_seconds: 0.25
+  # 单次等待的上限秒数，指数增长不会超过这个值。
+  max_delay_seconds: 4
+  # 上游返回这些 HTTP 状态码时才重试；其他错误（如 400、401）直接换下一条路由。
+  # 网络超时、连接失败等异常总是会重试。
+  #   408 请求超时 / 409 冲突 / 429 被限流 / 5xx 服务端错误
+  retry_statuses: [408, 409, 429, 500, 502, 503, 504]
+
+# -----------------------------------------------------------------------------
+# 熔断器（circuit breaker）：按供应商统计失败，暂时屏蔽故障供应商
+# -----------------------------------------------------------------------------
+# 某个供应商连续失败达到阈值后"熔断"，冷却期内路由时直接跳过它，
+# 请求会走其他供应商，不再浪费时间等待故障服务。
+# 冷却结束后自动恢复；任意一次调用成功会把失败计数清零。
+# 注意：状态保存在进程内存中，多副本部署时各副本独立统计。
+circuit_breaker:
+  # 连续失败多少次后熔断（每次重试失败都会计数）。
+  failure_threshold: 5
+  # 熔断后的冷却秒数，期间该供应商不参与路由。
+  cooldown_seconds: 30
+
+# -----------------------------------------------------------------------------
+# 限流（rate limit）：令牌桶（token bucket）算法，按调用方分别计数
+# -----------------------------------------------------------------------------
+# 调用方按 API Key 区分（开发模式下按客户端 IP 区分）。
+# 超出限制时返回 429，并在错误信息中提示多少秒后重试。
+# 注意：计数保存在进程内存中，多副本部署时应改用 Redis 等共享存储。
+rate_limit:
+  enabled: true
+  # 稳定速率：每分钟补充多少个令牌，即长期平均每分钟最多多少个请求。
+  requests_per_minute: 60
+  # 桶容量：允许的瞬时突发请求数。空闲一段时间后，最多可以连续发 10 个请求。
+  burst: 10
+
+# -----------------------------------------------------------------------------
+# 流式检查点（stream checkpoint）：把流式输出的内容定期写入 SQLite
+# -----------------------------------------------------------------------------
+# 用途：客户端在流式响应中途断线时，可以通过
+#   GET /v1/streams/{request_id}/checkpoint
+# 取回已生成的内容。
+# 默认关闭，因为开启后会把模型输出正文落盘，需要先评估隐私和合规要求。
+stream_checkpoint:
+  enabled: false
+  # 每隔多少秒把累积内容写入一次数据库，取值 0.1~60。
+  flush_interval_seconds: 1
+  # 最多保存多少个字符，超出时只保留最后这部分内容，取值 1000~10000000。
+  max_chars: 200000
+
+# -----------------------------------------------------------------------------
+# 上游供应商（providers）：网关实际转发请求的目标
+# -----------------------------------------------------------------------------
+# 键名（openai、deepseek、local）是自定义的供应商名称，下面的 models.routes
+# 通过 provider 字段引用它。引用了不存在的名称会在启动时报错。
+# 供应商需要兼容 OpenAI 接口格式：网关会请求
+#   {base_url}/v1/chat/completions 或 {base_url}/v1/responses
+#
+# 每个供应商可用的字段：
+#   base_url                  接口地址，不要带 /v1，末尾的 / 会被自动去掉
+#   api_key                   供应商密钥，建议用 ${...} 从环境变量读取
+#   enabled                   是否启用，默认 true；false 时路由会跳过它
+#   timeout_seconds           单次请求总超时秒数，默认 120
+#   connect_timeout_seconds   建立连接的超时秒数，默认 10
+#   extra_headers             额外附加的请求头，例如 {"X-Org": "demo"}
+providers:
+  openai:
+    base_url: https://g7e6ai.com
+    api_key: ${OPENAI_API_KEY}
+    timeout_seconds: 120
+  deepseek:
+    base_url: https://g7e6ai.com
+    api_key: ${DEEPSEEK_API_KEY}
+    timeout_seconds: 120
+  # 本地模型服务，例如 Ollama（默认端口 11434，自带 OpenAI 兼容接口）。
+  # 默认地址 host.docker.internal 用于在 Docker 容器内访问宿主机；
+  # 直接在本机运行网关时，请把 LOCAL_LLM_BASE_URL 设为 http://localhost:11434。
+  # Ollama 不校验密钥，api_key 填任意非空值即可。
+  local:
+    base_url: ${LOCAL_LLM_BASE_URL:-http://host.docker.internal:11434}
+    api_key: ${LOCAL_LLM_API_KEY:-ollama}
+    enabled: false   # 默认关闭；启动本地模型服务后改为 true
+
+# -----------------------------------------------------------------------------
+# 模型别名与路由（models）：调用方看到的"模型名"
+# -----------------------------------------------------------------------------
+# 调用方在请求里写 "model": "smart"，网关按这里的配置把请求转给真实模型。
+# 这样业务代码不用关心具体供应商，换模型只需改配置。
+# 请求了未定义的别名会返回 404。
+#
+# strategy（路由策略）：
+#   priority               按 routes 列表顺序：先用第一条，失败再依次降级到后面的路由
+#   weighted_round_robin   按 weight 权重轮流选择首选路由，用于分摊流量；
+#                          首选路由失败时，仍会降级到其余路由
+#
+# routes 中每条路由的字段：
+#   provider   上面 providers 中定义的供应商名称
+#   model      发给上游的真实模型名，会替换请求里的别名
+#   weight     权重，默认 1，只在 weighted_round_robin 下生效
+#   api        这条路由支持的接口，默认 both：
+#                chat       只支持 /v1/chat/completions
+#                responses  只支持 /v1/responses
+#                both       两者都支持
+#              请求的接口不在支持范围内时，这条路由会被跳过。
+#
+# 以下情况的路由也会被跳过：供应商 enabled: false，或供应商正处于熔断状态。
+# 没有任何可用路由时返回 503。
+models:
+  # 高质量模型：优先 OpenAI，失败时降级到 DeepSeek。
+  # 走 /v1/responses 接口时只有 OpenAI 可用，因为 DeepSeek 路由只支持 chat。
+  smart:
+    strategy: priority
+    routes:
+      - provider: openai
+        model: gpt-5.4
+        api: both
+      - provider: deepseek
+        model: deepseek-flash
+        api: chat
+  # 低成本快速模型：按 3:1 的比例分配流量，
+  # 约 75% 的请求首选 OpenAI，约 25% 首选 DeepSeek。
+  fast:
+    strategy: weighted_round_robin
+    routes:
+      - provider: openai
+        model: gpt-5.4-mini
+        weight: 3
+        api: both
+      - provider: deepseek
+        model: deepseek-flash
+        weight: 1
+        api: chat
+  # 本地模型：需要先把 providers.local.enabled 改为 true，
+  # 并在本地拉取模型（例如 `ollama pull qwen3:8b`）。
+  local-chat:
+    strategy: priority
+    routes:
+      - provider: local
+        model: qwen3:8b
+        api: chat
+
+# -----------------------------------------------------------------------------
+# 价格表（pricing）：用于计算每次调用的费用，写入用量账本
+# -----------------------------------------------------------------------------
+# 键名必须和 routes 中的真实 model 名完全一致（不是别名）。
+# 没有配置价格的模型，费用记为 0。
+# 单位：美元 / 100 万（1M）tokens。价格会变动，请按供应商官网当前价格自行维护。
+#
+# 费用 = (输入 tokens - 缓存命中 tokens) × input_per_million / 1M
+#      + 缓存命中 tokens × cached_input_per_million / 1M
+#      + 输出 tokens × output_per_million / 1M
+pricing:
+  gpt-5.4:
+    input_per_million: 1.75          # 输入（提示词）单价
+    output_per_million: 14           # 输出（生成内容）单价
+    cached_input_per_million: 0.175  # 缓存命中的输入单价（prompt caching，提示词缓存）
+  gpt-5.4-mini:
+    input_per_million: 0.25
+    output_per_million: 2
+    cached_input_per_million: 0.025
+  # 未设置 cached_input_per_million 时，缓存命中的 tokens 按 input_per_million 计费。
+  deepseek-flash:
+    input_per_million: 0.28
+    output_per_million: 0.42

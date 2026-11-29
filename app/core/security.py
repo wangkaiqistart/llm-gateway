@@ -1,0 +1,104 @@
+# ============================================================================
+# 鉴权模块：校验调用方的 API Key，并为每个调用方生成一个不可逆的身份指纹。
+#
+# 在整体架构中的位置：
+#   authenticate 作为 FastAPI 依赖（Depends）注入到 app/api/routes.py 的各个接口中，
+#   返回的身份指纹会继续交给限流器（按身份计数）和用量记录（usage_events.api_key_hash 字段）。
+#
+# 支持两种传 Key 的方式，兼容不同客户端：
+#   - Authorization: Bearer <key>   （OpenAI SDK 的默认方式）
+#   - x-api-key: <key>              （Anthropic 等风格的客户端常用）
+# ============================================================================
+
+from __future__ import annotations
+
+import hashlib
+import hmac
+
+from fastapi import Header, Request
+
+from app.core.errors import GatewayError
+
+
+# 把 API Key（或客户端 IP）转成 16 位十六进制指纹。
+# 参数 value：原始字符串；为空时返回 "anonymous"（匿名）
+# 返回值：SHA-256 摘要的前 16 个十六进制字符
+# 为什么不直接用原始 Key：数据库和日志里只保存指纹，即使数据库泄露也拿不到真实 Key；
+# 同一个 Key 每次算出的指纹都相同，所以仍可以用来区分调用方、做限流和用量统计。
+def key_fingerprint(value: str | None) -> str:
+    if not value:
+        return "anonymous"
+    return hashlib.sha256(value.encode()).hexdigest()[:16]
+
+
+# FastAPI 依赖函数：校验请求携带的 API Key。
+# 参数：
+#   request       当前请求，用来读取 app.state.config 里配置的合法 Key 列表和客户端地址
+#   authorization 请求头 Authorization 的值；FastAPI 根据参数名自动读取对应请求头
+#   x_api_key     请求头 x-api-key 的值；FastAPI 会自动把参数名里的下划线转成连字符
+# 返回值：调用方身份指纹（字符串）
+# 可能抛出：GatewayError（401，invalid_api_key），表示缺少 Key 或 Key 不正确
+async def authenticate(
+    request: Request,
+    authorization: str | None = Header(default=None),
+    x_api_key: str | None = Header(default=None),
+) -> str:
+    # 取出配置中所有非空的合法 Key（SecretStr 需要 get_secret_value() 才能拿到明文），
+    # 过滤掉空串，避免 ${ENV:-} 展开成空值时被当成一个“空密码”放行
+    configured = [
+        item.get_secret_value() for item in request.app.state.config.api_keys if item.get_secret_value()
+    ]
+    # 没有配置任何 Key 时，表示网关不开启鉴权（适合本地开发）。
+    # 这时用客户端 IP 的指纹作为身份，限流仍能按来源 IP 区分。
+    if not configured:
+        return key_fingerprint(request.client.host if request.client else None)
+
+    # 默认取 x-api-key；如果同时带了 Bearer 形式的 Authorization 头，以 Authorization 为准
+    supplied = x_api_key
+    # lower() 让 "Bearer" / "bearer" 大小写都能识别；[7:] 去掉 "bearer " 这 7 个字符
+    if authorization and authorization.lower().startswith("bearer "):
+        supplied = authorization[7:].strip()
+    # hmac.compare_digest 是常数时间比较：无论两个字符串在第几个字符出现差异，耗时都基本相同。
+    # 普通的 == 在第一个不同字符处就返回，攻击者可以通过测量响应时间逐字符猜出 Key，
+    # 这类攻击叫时序攻击（timing attack）。
+    if not supplied or not any(hmac.compare_digest(supplied, candidate) for candidate in configured):
+        raise GatewayError(
+            "Invalid or missing API key",
+            status_code=401,
+            error_type="authentication_error",
+            code="invalid_api_key",
+        )
+    return key_fingerprint(supplied)
+
+
+async def authenticate_admin(
+    request: Request,
+    authorization: str | None = Header(default=None),
+    x_api_key: str | None = Header(default=None),
+) -> str:
+    """Authenticate administrative endpoints with a separate key set."""
+    configured = [
+        item.get_secret_value()
+        for item in request.app.state.config.admin_api_keys
+        if item.get_secret_value()
+    ]
+    if not configured:
+        if request.app.state.config.environment == "production":
+            raise GatewayError(
+                "Admin API is not configured",
+                status_code=503,
+                error_type="configuration_error",
+                code="admin_auth_not_configured",
+            )
+        return await authenticate(request, authorization, x_api_key)
+    supplied = x_api_key
+    if authorization and authorization.lower().startswith("bearer "):
+        supplied = authorization[7:].strip()
+    if not supplied or not any(hmac.compare_digest(supplied, candidate) for candidate in configured):
+        raise GatewayError(
+            "Invalid or missing admin API key",
+            status_code=401,
+            error_type="authentication_error",
+            code="invalid_admin_api_key",
+        )
+    return key_fingerprint(supplied)
