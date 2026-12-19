@@ -7,6 +7,8 @@ name = "unified-llm-gateway"
 version = "0.1.0"
 description = "OpenAI-compatible multi-provider LLM gateway for agent platforms"
 readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
 requires-python = ">=3.10"
 dependencies = [
   "aiosqlite>=0.20,<1",
@@ -21,6 +23,7 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = [
+  "pre-commit>=4.0,<5",
   "pyright>=1.1.414",
   "pytest>=8.3,<9",
   "pytest-asyncio>=0.24,<1",

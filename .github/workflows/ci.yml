@@ -40,3 +40,56 @@ jobs:
       # 低于阈值时 pytest 以非零退出码结束，任务标红
       - name: 测试与覆盖率
         run: uv run pytest -v
+
+  # ============================================================================
+  # Docker 镜像构建：PR 上只验证「能构建成功」，不打标签不推送；
+  # 推送 main 时构建多平台镜像并推到 ghcr.io，打 latest 和短 commit 两类标签。
+  # 发布 release 版本（git tag v*）时额外打语义化版本标签，作为正式发布通道。
+  # ============================================================================
+  docker:
+    runs-on: ubuntu-latest
+    # 必须配置写包权限才能推送 ghcr.io（pull_request 事件来自 fork 时为只读，自动跳过推送）
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+
+      # 多平台构建（amd64 服务器 + arm64 本地开发机）用 QEMU 模拟 arm64
+      - name: 准备 QEMU（多平台模拟）
+        uses: docker/setup-qemu-action@v3
+
+      - name: 准备 Buildx 构建器
+        uses: docker/setup-buildx-action@v3
+
+      # 镜像名固定为 ghcr.io/<owner>/llm-gateway（仓库短名，去掉 unified- 前缀）
+      - name: 计算镜像元数据（标签与标注）
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository }}
+          tags: |
+            type=ref,event=branch
+            type=semver,pattern={{version}}
+            type=sha
+
+      # PR 只构建不推送（验证 Dockerfile 不回归）；push main / 打 tag 才真正推送
+      - name: 登录 ghcr.io
+        if: github.event_name == 'push'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: 构建并推送镜像
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: ${{ github.event_name == 'push' }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          # 利用 GitHub Actions 缓存加速层构建
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

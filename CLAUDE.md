@@ -35,7 +35,19 @@ uv run pyright
 
 # Docker
 docker compose up --build
+
+# 以上命令都有 make 别名：make install / run / test / lint / typecheck / check / docker
+# CI 同款全套门禁一把梭
+make check
 ```
+
+启动后访问 `http://localhost:8000/docs`（OpenAPI）、`/healthz`、`/readyz`。
+
+## 工程化约定
+
+- **变更记录**：显著变更写入 `CHANGELOG.md`「未发布」章节，发布时定版；版本号语义化（SemVer）。
+- **本地挂钩**：`uv run pre-commit install` 启用 commit 前 ruff + 文件卫生检查（配置在 `.pre-commit-config.yaml`，规则与 CI 一致）。
+- **许可证**：Apache-2.0（`LICENSE`），新文件无需逐个加协议头，但保留既有声明。
 
 启动后访问 `http://localhost:8000/docs`（OpenAPI）、`/healthz`、`/readyz`。
 

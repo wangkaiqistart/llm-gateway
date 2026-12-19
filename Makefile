@@ -1,16 +1,47 @@
-.PHONY: install run test lint docker
+# ============================================================================
+# 开发工作流入口：所有命令与 CLAUDE.md / CI（.github/workflows/ci.yml）保持一致，
+# 统一走 uv（依赖锁定在 uv.lock，保证本地与 CI 环境一致）。
+# 用法：make <target>，例如 make install / make test / make lint
+# ============================================================================
 
+.PHONY: install run test test-one lint typecheck check docker pre-commit clean
+
+# 安装依赖（含 dev 工具链），按 uv.lock 精确恢复环境
 install:
-	python3 -m pip install -e '.[dev]'
+	uv sync --extra dev
 
+# 本地运行（优先用 gateway.yaml，未复制时自动回退 example 配置）
 run:
-	GATEWAY_CONFIG=gateway.yaml uvicorn app.main:app --reload --port 8000
+	GATEWAY_CONFIG=gateway.yaml uv run uvicorn app.main:app --reload --port 8000
 
+# 全量测试（含覆盖率门禁 ≥ 85%，与 CI 完全一致）
 test:
-	pytest -q
+	uv run pytest -q
 
+# 运行单个测试：make test-one T=tests/test_gateway.py::test_xxx
+test-one:
+	uv run pytest "$(T)" -q --no-cov
+
+# Ruff 风格检查（行宽 110，规则 E/F/I/B/UP）
 lint:
-	ruff check .
+	uv run ruff check .
 
+# Pyright 类型检查（basic 档，含 app 和 tests）
+typecheck:
+	uv run pyright
+
+# CI 同款全套质量门禁：lint → typecheck → test
+check: lint typecheck test
+
+# Docker 构建 + 启动（compose）
 docker:
 	docker compose up --build
+
+# 本地挂钩全量跑一遍：安装后每次 git commit 自动执行 ruff（见 .pre-commit-config.yaml）
+pre-commit:
+	uv run pre-commit run --all-files
+
+# 清理缓存与覆盖率产物
+clean:
+	rm -rf .pytest_cache .ruff_cache .coverage
+	find . -type d -name __pycache__ -prune -exec rm -rf {} +

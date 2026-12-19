@@ -1,0 +1,37 @@
+# ============================================================================
+# pre-commit 本地质量挂钩：在 git commit 前自动执行与 CI 相同的静态检查，
+# 让问题在本地暴露而不是等 CI 标红。规则配置统一读 pyproject.toml（单一事实源）。
+#
+# 启用方式（二选一）：
+#   1. 已装 pre-commit：pre-commit install
+#   2. 未装：uv sync --extra dev 后执行 uv run pre-commit install
+# 手动全量跑：uv run pre-commit run --all-files（或 make pre-commit）
+# 跳过检查（紧急情况）：git commit --no-verify
+# ============================================================================
+
+# 最低版本要求：v4 起支持 hooks 下直接用 args 传 ruff 参数
+minimum_pre_commit_version: "4.0.0"
+
+repos:
+  # ruff：风格 + 静态检查（与 CI 第一步完全一致，规则在 pyproject.toml [tool.ruff]）
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.8.4
+    hooks:
+      - id: ruff
+        # --fix：能自动修复的（import 排序等）直接修掉，剩余问题才报错拦截
+        args: [--fix]
+
+  # ruff-format 暂不启用：现有代码按 ruff check 风格手写，引入格式化器会产生
+  # 大量无意义 diff。待团队有统一格式化需求时再评估（宪法原则 VII：不过早引入）
+
+  # 通用文件卫生检查（结尾换行、UTF-8、大文件误提交等），零配置
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v5.0.0
+    hooks:
+      - id: end-of-file-fixer
+      - id: trailing-whitespace
+      - id: check-yaml
+        # gateway.example.yaml 含 ${ENV_VAR} 展开语法，YAML 解析器会报未知标签，
+        # 忽略之（.env.example 同理不检查）
+        exclude: ^gateway\.example\.yaml$
+      - id: check-added-large-files
