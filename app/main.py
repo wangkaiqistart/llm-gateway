@@ -93,8 +93,10 @@ def create_app(
         description="OpenAI-compatible multi-model gateway for Agent Engineering Platforms.",
         lifespan=lifespan,
     )
-    # 注册全局异常处理器：所有 GatewayError 统一转成 OpenAI 风格的错误 JSON
-    app.add_exception_handler(GatewayError, gateway_error_handler)
+    # 注册全局异常处理器：所有 GatewayError 统一转成 OpenAI 风格的错误 JSON。
+    # 类型忽略说明：Starlette 的 ExceptionHandler 联合类型要求处理函数同时兼容
+    # Request / WebSocket 两种入口，网关只服务 HTTP，按 HTTP 形态实现即可
+    app.add_exception_handler(GatewayError, gateway_error_handler)  # type: ignore[arg-type]
 
     # 请求体校验失败时（Pydantic 校验不通过，例如缺少 model 字段），FastAPI 默认返回
     # {"detail": [...]} 格式。这里改写成 OpenAI 风格的错误对象，让客户端 SDK 能统一解析；

@@ -21,8 +21,10 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = [
+  "pyright>=1.1.414",
   "pytest>=8.3,<9",
   "pytest-asyncio>=0.24,<1",
+  "pytest-cov>=7.1.0",
   "ruff>=0.8,<1",
 ]
 
@@ -32,6 +34,8 @@ packages = ["app"]
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 testpaths = ["tests"]
+# 覆盖率：统计 app/，低于 85% 时测试命令以失败退出（质量门禁）
+addopts = "--cov=app --cov-report=term-missing --cov-fail-under=85"
 
 [tool.ruff]
 line-length = 110
@@ -39,3 +43,9 @@ target-version = "py310"
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "UP"]
+
+# 类型检查：basic 档（官方推荐的基础严格度），Python 3.10 目标
+[tool.pyright]
+include = ["app", "tests"]
+pythonVersion = "3.10"
+typeCheckingMode = "basic"

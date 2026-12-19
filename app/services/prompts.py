@@ -87,7 +87,11 @@ class PromptRepository:
             cursor = await db.execute(
                 "SELECT COALESCE(MAX(version), 0) + 1 FROM prompts WHERE id = ?", (prompt.id,)
             )
-            version = int((await cursor.fetchone())[0])
+            # COALESCE 保证结果恒非 NULL；fetchone 的类型注解是 tuple | None，
+            # 这里用断言把取值收窄成 tuple（查询只有一列一行的聚合结果，不可能为 None）
+            row = await cursor.fetchone()
+            assert row is not None
+            version = int(row[0])
             # 新版本要激活时，先把该 id 下所有版本设为非激活，保证只有一个激活版本
             if prompt.activate:
                 await db.execute("UPDATE prompts SET is_active = 0 WHERE id = ?", (prompt.id,))
