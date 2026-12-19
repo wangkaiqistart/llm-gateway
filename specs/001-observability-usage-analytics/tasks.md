@@ -152,7 +152,7 @@
 - [x] T032 [P] 更新 CLAUDE.md：常用命令区补充 /metrics 抓取示例；架构区新增 metrics.py / retention.py / migration.py / access_log.py 一句话定位；「其他注意点」补充 production 强制 metrics.auth_required、保留策略默认值
 - [x] T033 [P] 更新 TODO.md：勾掉第一梯队第 1~4 项（保留第 2 项中「控制台接入」未完成子项的跟踪）
 - [x] T034 全量质量门禁：`uv run ruff check .` + `uv run pyright` + `uv run pytest -q`（覆盖率 ≥85%）三绿；按 quickstart.md 场景 1~5 人工抽验
-- [ ] T035 提交：按仓库现有提交风格分逻辑块提交（feat: observability / feat: usage aggregation / feat: retention / feat: schema migration / docs: sync）
+- [x] T035 提交：按仓库现有提交风格分逻辑块提交（feat: observability / feat: usage aggregation / feat: retention / feat: schema migration / docs: sync）
 
 ---
 
