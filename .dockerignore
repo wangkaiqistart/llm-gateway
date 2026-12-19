@@ -1,0 +1,36 @@
+# Docker 构建上下文排除：这些文件不需要进镜像构建上下文，加快构建并避免密钥/缓存泄漏
+.git/
+.venv/
+.gitignore
+.dockerignore
+
+# 本地配置与密钥（镜像内使用自己的 gateway.yaml 副本和 env_file 注入）
+.env
+gateway.yaml
+
+# SQLite 数据库与运行数据（通过 volume 挂载，不进镜像）
+data/
+
+# 测试、文档与工具产物
+tests/
+docs/
+specs/
+.specify/
+.claude/
+.idea/
+.pytest_cache/
+.ruff_cache/
+.coverage
+.pre-commit-config.yaml
+TODO.md
+CHANGELOG.md
+Makefile
+docker-compose.yml
+Dockerfile
+
+# 构建产物与临时文件
+dist/
+build/
+*.egg-info/
+__pycache__/
+.DS_Store
