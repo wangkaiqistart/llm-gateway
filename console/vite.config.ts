@@ -1,5 +1,22 @@
 import react from '@vitejs/plugin-react'
-import { defineConfig } from 'vite'
+import { defineConfig, type Plugin } from 'vite'
+
+// /console（无尾斜杠）→ 308 重定向到 /console/。
+// Vite dev server 对 base 路径的无斜杠访问返回提示文本而非 SPA HTML，
+// 刷新/直链会白屏——生产环境由 FastAPI SPA 挂载层处理（M4），dev 这里补齐。
+function baseSlashRedirect(): Plugin {
+  return {
+    name: 'base-slash-redirect',
+    configureServer(server) {
+      server.middlewares.use((req, _res, next) => {
+        if (req.url === '/console') {
+          req.url = '/console/'
+        }
+        next()
+      })
+    },
+  }
+}
 
 // 前端挂在 /console 子路径（绝不挂根路径——根留给 OpenAPI docs 与未来的落地页，
 // 也避免 SPA fallback 与 /v1、/admin 等真 API 竞争）。
@@ -7,7 +24,7 @@ import { defineConfig } from 'vite'
 // Cookie 经 proxy 转发，开发/生产行为完全同源一致（登录方案 B 依赖这一点）。
 export default defineConfig({
   base: '/console/',
-  plugins: [react()],
+  plugins: [react(), baseSlashRedirect()],
   server: {
     port: 5173,
     proxy: {

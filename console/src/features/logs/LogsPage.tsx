@@ -53,10 +53,10 @@ export function LogsPage() {
     return all.filter((r) => {
       if (status && localStatus(r) !== status) return false
       if (caller && r.api_key_hash !== caller) return false
-      if (model && r.model_alias !== model) return false
+      if (model && r.requested_model !== model) return false
       if (provider && r.provider !== provider) return false
       if (kw) {
-        const hay = `${r.request_id ?? ''} ${r.model_alias ?? ''} ${r.api_key_hash} ${r.upstream_model ?? ''}`.toLowerCase()
+        const hay = `${r.request_id ?? ''} ${r.requested_model ?? ''} ${r.api_key_hash} ${r.upstream_model ?? ''}`.toLowerCase()
         if (!hay.includes(kw)) return false
       }
       return true
@@ -83,11 +83,11 @@ export function LogsPage() {
                 ...rows.map((r) => [
                   fmtTime(r.created_at),
                   r.api_key_hash,
-                  r.model_alias ?? '',
+                  r.requested_model ?? '',
                   r.upstream_model ?? '',
                   localStatus(r),
                   String((r.input_tokens ?? 0) + (r.output_tokens ?? 0)),
-                  fmtLatency(r.total_latency_ms),
+                  fmtLatency(r.latency_ms),
                   fmtUsd(r.cost_usd),
                 ]),
               ])
@@ -162,7 +162,7 @@ export function LogsPage() {
                   >
                     <td><span className="mono">{fmtTime(r.created_at)}</span></td>
                     <td><span className="mono">{r.api_key_hash}</span></td>
-                    <td><span className="mono">{r.model_alias ?? '—'}</span></td>
+                    <td><span className="mono">{r.requested_model ?? '—'}</span></td>
                     <td>{r.upstream_model ?? '—'}</td>
                     <td>
                       <StatusTag
@@ -171,7 +171,7 @@ export function LogsPage() {
                       />
                     </td>
                     <td>{fmtInt((r.input_tokens ?? 0) + (r.output_tokens ?? 0))}</td>
-                    <td>{fmtLatency(r.total_latency_ms)}</td>
+                    <td>{fmtLatency(r.latency_ms)}</td>
                     <td>
                       <Icon name="chevron-right" />
                     </td>

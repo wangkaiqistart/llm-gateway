@@ -38,7 +38,7 @@ export function LogDetailDrawer({ row, onClose }: { row: UsageEvent; onClose: ()
         <span>接口</span>
         <span className="mono">{row.endpoint}</span>
         <span>请求模型</span>
-        <span className="mono">{row.model_alias ?? '—'}</span>
+        <span className="mono">{row.requested_model ?? '—'}</span>
         <span>最终模型</span>
         <span>{row.upstream_model ? `${row.provider} / ${row.upstream_model}` : '—'}</span>
         <span>状态</span>
@@ -47,12 +47,12 @@ export function LogDetailDrawer({ row, onClose }: { row: UsageEvent; onClose: ()
             text={ok ? '成功' : row.status === 'cancelled' ? '已取消' : '失败'}
             tone={ok ? 'good' : row.status === 'cancelled' ? 'warn' : 'bad'}
           />
-          {row.http_status != null && <small className="muted"> HTTP {row.http_status}</small>}
+          {row.status_code != null && <small className="muted"> HTTP {row.status_code}</small>}
         </span>
         <span>流式</span>
         <span>{row.stream ? '是' : '否'}</span>
         <span>总耗时</span>
-        <span>{fmtLatency(row.total_latency_ms)}</span>
+        <span>{fmtLatency(row.latency_ms)}</span>
         <span>首 Token 延迟</span>
         <span>{fmtLatency(row.first_token_ms)}</span>
         <span>输入 Token</span>
@@ -92,7 +92,7 @@ export function LogDetailDrawer({ row, onClose }: { row: UsageEvent; onClose: ()
           </div>
         )}
         <div className="event">
-          <strong className="mono">+{fmtLatency(row.total_latency_ms)}</strong>
+          <strong className="mono">+{fmtLatency(row.latency_ms)}</strong>
           <p>
             请求{ok ? '完成' : row.status === 'cancelled' ? '被客户端取消' : '失败'}
             ，用量已记录{row.first_token_ms != null ? `（首 Token ${fmtLatency(row.first_token_ms)}）` : ''}

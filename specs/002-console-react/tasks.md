@@ -146,9 +146,9 @@
 
 ## Phase 8: Polish & Cross-Cutting Concerns
 
-- [ ] T036 README「当前边界」登记：会话进程内存态（重启登出、多副本需 Redis——后续演进）、趋势图/流向图为 recent 采样近似（上限 1000 行）、桑基图第一版维度为指纹非应用、Playground 密钥方案（sessionStorage，M3）、生产静态托管属 M4；「快速开始」补 console 开发形态（双终端 + mock 模式）
-- [ ] T037 TODO.md 第 5 项部分勾选（接入子项完成；写接口评估子项保留指向 M5+）；CHANGELOG.md「未发布」追加本特性条目
-- [ ] T038 全量门禁 + quickstart 五场景终验：`make check` + `cd console && npx tsc --noEmit && npm run build` + Playwright 端到端（场景 1~5 关键断言自动化，截图留档）
+- [x] T036 README「当前边界」登记：会话进程内存态（重启登出、多副本需 Redis——后续演进）、趋势图/流向图为 recent 采样近似（上限 1000 行）、桑基图第一版维度为指纹非应用、Playground 密钥方案（sessionStorage，M3）、生产静态托管属 M4；「快速开始」补 console 开发形态（双终端 + mock 模式）
+- [x] T037 TODO.md 第 5 项部分勾选（接入子项完成；写接口评估子项保留指向 M5+）；CHANGELOG.md「未发布」追加本特性条目
+- [x] T038 全量门禁 + quickstart 五场景终验：`make check` + `cd console && npx tsc --noEmit && npm run build` + Playwright 端到端（场景 1~5 关键断言自动化，截图留档）
 
 ---
 

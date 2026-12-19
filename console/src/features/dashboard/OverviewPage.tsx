@@ -162,7 +162,7 @@ export function OverviewPage() {
                         <span className="mono">{r.api_key_hash}</span>
                       </td>
                       <td>
-                        <span className="mono">{r.model_alias ?? '—'}</span>
+                        <span className="mono">{r.requested_model ?? '—'}</span>
                       </td>
                       <td>{r.upstream_model ?? '—'}</td>
                       <td>
@@ -175,7 +175,7 @@ export function OverviewPage() {
                           }
                         />
                       </td>
-                      <td>{fmtLatency(r.total_latency_ms)}</td>
+                      <td>{fmtLatency(r.latency_ms)}</td>
                     </tr>
                   ))}
                 </tbody>

@@ -1,6 +1,8 @@
 // ============================================================================
-// 用量类型：对照 specs/001-observability-usage-analytics/contracts/usage-api.md
-// （引用不复制——该文档是这两个端点形状的单一真源）。
+// 用量类型：对照后端真实列名（usage_events 表 / app/services/usage.py 的
+// UsageEvent dataclass）与 specs/001 契约。列名以真实响应为准：
+// requested_model / status_code / latency_ms 等（首次 E2E 验证时曾按别名
+// 误写 model_alias / http_status / total_latency_ms，已全部对齐）。
 // ============================================================================
 
 /** 原始用量记录（usage_events 表的一行，GET /admin/usage 的 data 元素） */
@@ -9,24 +11,24 @@ export interface UsageEvent {
   created_at: string
   api_key_hash: string
   endpoint: string
-  model_alias: string | null
+  requested_model: string
   provider: string | null
   upstream_model: string | null
   status: 'success' | 'error' | 'cancelled'
-  http_status: number | null
+  status_code: number
   error_type: string | null
-  input_tokens: number | null
-  output_tokens: number | null
-  cached_tokens: number | null
-  reasoning_tokens: number | null
-  cost_usd: number | null
-  total_latency_ms: number | null
+  error_message: string | null
+  input_tokens: number
+  output_tokens: number
+  cached_tokens: number
+  cost_usd: number
+  latency_ms: number
   first_token_ms: number | null
-  retries: number | null
-  fallbacks: number | null
+  retries: number
+  fallbacks: number
   prompt_id: string | null
   prompt_version: number | null
-  stream: number | null
+  stream: number
 }
 
 /** 分位数三元组（样本不足时整个对象为 null） */

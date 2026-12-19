@@ -53,13 +53,17 @@
 
 ### 5. 控制台接入真实 API
 
-`docs/console/` 原型目前全是浏览器内模拟数据，接入依赖第 2 项完成：
+> ✅ **M1+M2 已完成**（2026-12-20，spec `specs/002-console-react/`）：
+> React 版控制台（`console/`，Vite+TS+Router+Query）+ `/admin/session` 会话登录
+> （HttpOnly Cookie / 双通道 / 登录限速）+ 运行概览（桑基图/趋势图/健康度）、
+> 调用日志（筛选/详情抽屉/CSV）、用量与成本（聚合/成本表/排条）三个真数据页。
+> 其余 8 页占位（诚实标注依赖）。部署形态为开发联调；静态托管与镜像整合属 M4。
 
-- [ ] CORS 配置（或把 `docs/console` 构建产物挂成 FastAPI 静态文件）
-- [ ] 优先接入：`/admin/usage`（原始 + 聚合）、`/admin/routes`
-- [ ] 运行概览 / 趋势图 / 流向图改读真实聚合数据
+- [x] CORS 配置（采用同源方案：Vite dev proxy 联调，生产 SPA 挂载属 M4）
+- [x] 优先接入：`/admin/usage`（原始 + 聚合）、`/admin/routes`
+- [x] 运行概览 / 趋势图 / 流向图改读真实聚合数据
 - [ ] 评估是否需要新增写接口：供应商开关、路由权重（需谨慎：热更新配置 vs 重启生效，先出方案再动手）
-- [ ] 控制台 README 的「后续接入」章节同步更新
+- [x] 控制台 README 的「后续接入」章节同步更新
 
 ### 6. Prompt 管理缺口
 

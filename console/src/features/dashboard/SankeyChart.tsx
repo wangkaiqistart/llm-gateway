@@ -49,7 +49,7 @@ export function buildSankeyView(
   byCaller: UsageSummary | undefined,
   byModel: UsageSummary | undefined,
   byProvider: UsageSummary | undefined,
-  rows: { api_key_hash: string; model_alias: string | null; provider: string | null }[],
+  rows: { api_key_hash: string; requested_model: string | null; provider: string | null }[],
 ): SankeyView {
   if (!byCaller?.groups.length && !byModel?.groups.length) {
     return { nodes: [], flows: [], total: 0 }
@@ -63,13 +63,13 @@ export function buildSankeyView(
   const left = new Map<string, number>()
   const right = new Map<string, number>()
   for (const r of rows) {
-    if (!r.model_alias) continue
-    if (r.api_key_hash && r.model_alias) {
-      const k = `c:${r.api_key_hash}|m:${r.model_alias}`
+    if (!r.requested_model) continue
+    if (r.api_key_hash && r.requested_model) {
+      const k = `c:${r.api_key_hash}|m:${r.requested_model}`
       left.set(k, (left.get(k) ?? 0) + 1)
     }
     if (r.provider) {
-      const k = `m:${r.model_alias}|p:${r.provider}`
+      const k = `m:${r.requested_model}|p:${r.provider}`
       right.set(k, (right.get(k) ?? 0) + 1)
     }
   }
@@ -219,7 +219,7 @@ export function SankeyChart({ view }: { view: SankeyView }) {
                   }}
                 />
               ))}
-              <g pointer-events="none">
+              <g pointerEvents="none">
                 {view.nodes.map((n) => {
                   const lay = geom.layout.get(n.key)!
                   const x = n.column === 0 ? geom.ax : n.column === 2 ? geom.bx : 0

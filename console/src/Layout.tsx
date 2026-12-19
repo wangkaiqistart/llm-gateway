@@ -1,13 +1,30 @@
 // ============================================================================
 // 主布局（chrome）：侧栏 + 顶栏 + <Outlet/>。已认证才渲染本组件。
 // 结构与 docs/console 原型一致：品牌区 / 分组导航 / 底部用户条（含登出）。
+// 注意：导航项用 memo 固定（session 轮询刷新时不重挂载侧栏链接，
+// 避免 Playwright/用户点击时元素 detach）。
 // ============================================================================
 
+import { memo } from 'react'
 import { NavLink, Outlet, useNavigate } from 'react-router'
 import { Icon } from './components/basics'
 import { menu } from './menu'
-import { useLogout } from './hooks/useSession'
-import { useSession } from './hooks/useSession'
+import { useLogout, useSession } from './hooks/useSession'
+
+/** 单个导航项（含前置分组标题）——memo 隔离 session 刷新导致的重渲染 */
+const NavEntry = memo(function NavEntry({ path, label, icon, group }: {
+  path: string; label: string; icon: string; group?: string
+}) {
+  return (
+    <>
+      {group && <div className="group">{group}</div>}
+      <NavLink to={path} end={path === '/'} className={({ isActive }) => `nav${isActive ? ' active' : ''}`}>
+        <Icon name={icon} />
+        {label}
+      </NavLink>
+    </>
+  )
+})
 
 export function Layout() {
   const navigate = useNavigate()
@@ -29,24 +46,11 @@ export function Layout() {
         </div>
         <nav>
           {menu.map((item) => (
-            <span key={item.path}>
-              {item.group && <div className="group">{item.group}</div>}
-              <NavLink
-                to={item.path}
-                end={item.path === '/'}
-                className={({ isActive }) => `nav${isActive ? ' active' : ''}`}
-              >
-                <Icon name={item.icon} />
-                {item.label}
-              </NavLink>
-            </span>
+            <NavEntry key={item.path} {...item} />
           ))}
         </nav>
         <footer>
-          <NavLink
-            to="/settings"
-            className={({ isActive }) => `nav${isActive ? ' active' : ''}`}
-          >
+          <NavLink to="/settings" className={({ isActive }) => `nav${isActive ? ' active' : ''}`}>
             <Icon name="settings" />
             系统设置
           </NavLink>

@@ -302,3 +302,40 @@ schema 迁移等可观测性基建已落地。当前已知边界：
   指标侧直方图为桶插值近似，两者口径不同
 - 访问日志为 key=value 单行文本（非 JSON 结构化日志），流式请求的
   日志在流结束后输出
+
+## 管理控制台（console/）
+
+React 单页应用（`console/` 目录，独立 npm 包），提供会话登录与三个真数据页
+（运行概览 / 调用日志 / 用量与成本）；其余页面为占位（依赖后续接口）。
+
+### 开发形态
+
+```bash
+# 终端 1：网关（8000）
+make run
+
+# 终端 2：前端 dev server（5173，/v1 与 /admin 代理到 8000，同源 Cookie）
+make console-install   # 首次
+make console-dev
+
+# 无后端纯前端开发（mock 数据层，不起网关）
+cd console && VITE_API_MODE=mock npm run dev
+```
+
+登录：`POST /admin/session` 验证管理密钥后签发 `HttpOnly + SameSite=Strict`
+会话 Cookie（有效期 `console.session_ttl_seconds`，默认 24 小时）；登录端点
+按来源限速防爆破（`console.login_rate_per_minute`，默认 5 次/分钟）。既有
+`Authorization: Bearer` / `x-api-key` 管理接口调用方式不受影响（双通道并存）。
+
+### 控制台相关边界
+
+- 会话存于网关进程内存：重启即全员登出（重新登录即可）；多副本部署需迁
+  Redis（与限流/熔断同边界）
+- 趋势图与桑基图流量带基于最近 1000 条原始记录的客户端采样分桶/归组，
+  为近似值（聚合端点无时间桶维度，待真实需求出现再扩展）
+- 桑基图维度为「调用方指纹 → 模型别名 → 供应商」；「应用」实体依赖尚不
+  存在的应用管理 API
+- 在线调试（Playground）依赖业务密钥（非管理密钥），方案定为存于
+  sessionStorage（仅会话内存），接入属 M3
+- 生产静态托管（Docker 多阶段构建 + FastAPI SPA 挂载 `/console`）属 M4；
+  当前为开发联调形态

@@ -2,7 +2,8 @@
 // 通用小组件：图标、状态标签、空态、抽屉壳——从原型对应元素平移。
 // ============================================================================
 
-/** 图标：引用 public/icons.svg 的 symbol 表（从原型整体平移） */
+/** 图标：引用 public/icons.svg 的 symbol 表（从原型整体平移）。
+ *  注意路径要带 base 前缀（import.meta.env.BASE_URL 在 dev/build 下均为 '/console/'） */
 export function Icon({ name, size = 18 }: { name: string; size?: number }) {
   return (
     <svg
@@ -12,7 +13,7 @@ export function Icon({ name, size = 18 }: { name: string; size?: number }) {
       aria-hidden="true"
       style={{ width: size, height: size }}
     >
-      <use href={`/icons.svg#i-${name}`} />
+      <use href={`${import.meta.env.BASE_URL}icons.svg#i-${name}`} />
     </svg>
   )
 }
