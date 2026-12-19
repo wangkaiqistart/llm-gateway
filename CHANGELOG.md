@@ -13,6 +13,21 @@ MAJOR 表示不兼容的 API 变更，MINOR 表示向下兼容的功能新增，
 
 ### 新增
 
+- **可观测性基建**（spec `specs/001-observability-usage-analytics/`）：
+  - `GET /metrics` Prometheus 文本格式指标端点：13 个指标族（请求计数/错误分类/时延与
+    TTFT 直方图/熔断状态/重试与 fallback/上游错误分类/结构化修复），进程内聚合、
+    零新依赖；`metrics.auth_required` 可配置，`environment: production` 强制开启鉴权
+    （成为启动校验第四条底线）。
+  - 访问日志中间件：每个业务请求一行 key=value 日志（request_id/身份指纹/模型别名/
+    路径/状态码/耗时），排除健康检查与指标端点，永不记录明文 API Key。
+  - `GET /admin/usage/summary` 用量分组聚合：按模型别名/供应商/调用方分组，返回请求数、
+    成功/失败/取消、错误率、Token 与成本汇总、时延与 TTFT 的 p50/p95/p99（最近秩法）；
+    `GET /admin/usage` 新增 `since`/`until` 时间过滤。
+  - 数据保留清理：`retention` 配置段（用量 90 天/检查点 24 小时/每小时一轮），后台
+    asyncio 任务自动删除过期数据，进程关闭时优雅取消。
+  - Schema 版本化迁移：`schema_version` 表 + 线性迁移执行器（`app/core/migration.py`），
+    存量库无损识别为 v0 收编，新增 provider/caller × created_at 聚合索引；两个仓储的
+    `initialize()` 薄壳化。
 - 项目治理：`LICENSE`（Apache-2.0）、`CHANGELOG.md`、pre-commit 本地质量挂钩。
 - CI 新增 Docker 镜像构建任务（多平台构建，推送 main 时更新 latest 标签）。
 - Makefile 全面对齐 uv 工作流（`make install` 改用 `uv sync`，run/test/lint 统一走 `uv run`）。
