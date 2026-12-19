@@ -16,6 +16,7 @@ import {
   useLocation,
 } from 'react-router'
 import { Layout } from './Layout'
+import { menu } from './menu'
 import { LoginPage } from './features/login/LoginPage'
 import { OverviewPage } from './features/dashboard/OverviewPage'
 import { LogsPage } from './features/logs/LogsPage'
@@ -77,7 +78,7 @@ const router = createBrowserRouter(
             path,
             element: (
               <PlaceholderPage
-                title={placeholderDepends[path] ? path.slice(1) : path}
+                title={menu.find((m) => m.path === path)?.label ?? path}
                 depends={placeholderDepends[path] ?? ''}
               />
             ),

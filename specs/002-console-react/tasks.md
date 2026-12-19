@@ -69,7 +69,7 @@
 - [x] T015 [US1] 运行 T011/T012 至全绿；全量 `make check`（既有路由测试零破坏，SC-010）
 - [x] T016 [US1] console/src/api/session.ts（三端点封装）+ hooks/useSession.ts（探活 useQuery staleTime 5min + login/logout useMutation；logout.onSuccess → qc.clear()，FR-012）
 - [x] T017 [US1] console/src/features/login/LoginPage.tsx：平移原型登录屏（loginCard/brandmark/err/shake 全套样式已在 T003 进 base.css）——密钥输入（type=password + 显示/隐藏眼睛切换）、提交中禁用、错误提示区分三类：401（密钥错误，ApiError）、429（登录限速，提示稍后重试）、TypeError（网络不可达，提示"无法连接网关"，不误报为密钥错误）、成功后跳转来源页（redirect state）
-- [ ] T018 [US1] 手工验收 quickstart.md 场景 1（浏览器 + curl 双通道 + 重启失效）；Playwright 驱动复验登录/错误/登出/过期四路径（沿用原型验证脚本模式，截图留档）
+- [x] T018 [US1] 手工验收 quickstart.md 场景 1（浏览器 + curl 双通道 + 重启失效）；Playwright 驱动复验登录/错误/登出/过期四路径（沿用原型验证脚本模式，截图留档）
 
 **Checkpoint**: 登录全链路可独立验收——MVP 达成，可停点。
 
@@ -83,13 +83,13 @@
 
 ### Implementation for User Story 2
 
-- [ ] T019 [US2] console/src/hooks/usePeriod.ts：24h/7d/30d 三档 → since/until（ISO 8601 UTC，`new Date().toISOString()` 截断）+ 桶粒度映射（24h→1h/桶、7d→6h/桶、30d→1d/桶，data-model.md §3.2）；全局周期状态（Context 或 URL query，切换时三页联动）
-- [ ] T020 [US2] console/src/api/usage.ts（recent + summary 封装，类型已在 T008）+ console/src/api/routes.ts（/admin/routes 封装，含 circuits 类型）
-- [ ] T021 [US2] console/src/components/MetricCards.tsx + PeriodPicker.tsx + Empty.tsx + StatusTag.tsx（原型对应组件的受控 React 版；金额/数字格式化进 lib/format.ts——千分位、$ 固定两位、百分比一位，禁科学计数法，FR-018）
-- [ ] T022 [US2] console/src/features/dashboard/SankeyChart.tsx：平移原型 plot/coords/band 几何函数（JSX + map 替代 innerHTML 拼接；ResizeObserver 替代 resize 事件）；props 接 SankeyView 数据（data-model.md §3.1：三次 summary 拼节点 + recent 归组计数拼边；provider NULL 行不进第二段边）；hover 高亮联动 + tooltip + 点击节点 navigate(`/logs?...`)；最小节点宽度保底（spec Edge Case dominant 节点）
-- [ ] T023 [US2] console/src/features/dashboard/TrendChart.tsx：recharts AreaChart 消费 TrendBuckets（lib 分桶函数：空桶补零）；桶粒度随周期切换
-- [ ] T024 [US2] console/src/features/dashboard/OverviewPage.tsx：组装指标卡（summary 全量 Σ）+ SankeyChart + TrendChart + HealthList（/admin/routes circuits → 熔断徽标/连续失败计数）+ 最近调用表（recent 前 5 行）；30s 轮询（refetchInterval）；空库空态（SC-008）
-- [ ] T025 [US2] 手工验收 quickstart.md 场景 2（灌种子数据核对数字、点击穿透、周期联动、熔断徽标）
+- [x] T019 [US2] console/src/hooks/usePeriod.ts：24h/7d/30d 三档 → since/until（ISO 8601 UTC，`new Date().toISOString()` 截断）+ 桶粒度映射（24h→1h/桶、7d→6h/桶、30d→1d/桶，data-model.md §3.2）；全局周期状态（Context 或 URL query，切换时三页联动）
+- [x] T020 [US2] console/src/api/usage.ts（recent + summary 封装，类型已在 T008）+ console/src/api/routes.ts（/admin/routes 封装，含 circuits 类型）
+- [x] T021 [US2] console/src/components/MetricCards.tsx + PeriodPicker.tsx + Empty.tsx + StatusTag.tsx（原型对应组件的受控 React 版；金额/数字格式化进 lib/format.ts——千分位、$ 固定两位、百分比一位，禁科学计数法，FR-018）
+- [x] T022 [US2] console/src/features/dashboard/SankeyChart.tsx：平移原型 plot/coords/band 几何函数（JSX + map 替代 innerHTML 拼接；ResizeObserver 替代 resize 事件）；props 接 SankeyView 数据（data-model.md §3.1：三次 summary 拼节点 + recent 归组计数拼边；provider NULL 行不进第二段边）；hover 高亮联动 + tooltip + 点击节点 navigate(`/logs?...`)；最小节点宽度保底（spec Edge Case dominant 节点）
+- [x] T023 [US2] console/src/features/dashboard/TrendChart.tsx：recharts AreaChart 消费 TrendBuckets（lib 分桶函数：空桶补零）；桶粒度随周期切换
+- [x] T024 [US2] console/src/features/dashboard/OverviewPage.tsx：组装指标卡（summary 全量 Σ）+ SankeyChart + TrendChart + HealthList（/admin/routes circuits → 熔断徽标/连续失败计数）+ 最近调用表（recent 前 5 行）；30s 轮询（refetchInterval）；空库空态（SC-008）
+- [x] T025 [US2] 手工验收 quickstart.md 场景 2（灌种子数据核对数字、点击穿透、周期联动、熔断徽标）
 
 **Checkpoint**: 概览页真实数据可独立验收。
 
@@ -103,10 +103,10 @@
 
 ### Implementation for User Story 3
 
-- [ ] T026 [US3] console/src/features/logs/LogsPage.tsx：recent 真数据表格（时间/调用方指纹/请求模型/最终模型/状态/Token/耗时，时间倒序）；**接线 usePeriod（T019）——数据请求带 since/until，周期切换与概览/用量页联动（FR-013）**；筛选状态进 URL query（?q=&status=&caller=&model=——桑基图跳转预设复用，query 形状即 T022 的跳转契约）；客户端过滤（关键词匹配 request_id/模型/指纹 + 状态）；列格式化复用 lib/format.ts；**空数据/筛选无匹配显示空态（复用 Empty 组件，SC-008）**
-- [ ] T027 [US3] console/src/features/logs/LogDetailDrawer.tsx：行点击展开右侧抽屉（原型 .drawer 样式）——request_id（复制按钮）、调用方指纹、请求/最终模型、供应商、状态、总耗时、TTFT（流式）、Token 细分、成本、重试次数、fallback 次数、错误类型（23 列中相关列全映射，FR-016）；执行时间线视觉（原型 .timeline）
-- [ ] T028 [US3] console/src/lib/csv.ts（原型 download 平移）+ 日志页导出按钮（当前所见行导出，SC-005）
-- [ ] T029 [US3] 手工验收 quickstart.md 场景 3
+- [x] T026 [US3] console/src/features/logs/LogsPage.tsx：recent 真数据表格（时间/调用方指纹/请求模型/最终模型/状态/Token/耗时，时间倒序）；**接线 usePeriod（T019）——数据请求带 since/until，周期切换与概览/用量页联动（FR-013）**；筛选状态进 URL query（?q=&status=&caller=&model=——桑基图跳转预设复用，query 形状即 T022 的跳转契约）；客户端过滤（关键词匹配 request_id/模型/指纹 + 状态）；列格式化复用 lib/format.ts；**空数据/筛选无匹配显示空态（复用 Empty 组件，SC-008）**
+- [x] T027 [US3] console/src/features/logs/LogDetailDrawer.tsx：行点击展开右侧抽屉（原型 .drawer 样式）——request_id（复制按钮）、调用方指纹、请求/最终模型、供应商、状态、总耗时、TTFT（流式）、Token 细分、成本、重试次数、fallback 次数、错误类型（23 列中相关列全映射，FR-016）；执行时间线视觉（原型 .timeline）
+- [x] T028 [US3] console/src/lib/csv.ts（原型 download 平移）+ 日志页导出按钮（当前所见行导出，SC-005）
+- [x] T029 [US3] 手工验收 quickstart.md 场景 3
 
 **Checkpoint**: 日志页可独立验收。
 
@@ -120,9 +120,9 @@
 
 ### Implementation for User Story 4
 
-- [ ] T030 [US4] console/src/features/usage/UsagePage.tsx：指标卡（summary 全量）+ TrendChart 复用（Token/费用双视图，R-11 分桶）；**空数据显示空态（复用 Empty 组件，SC-008）**
-- [ ] T031 [US4] console/src/features/usage/ModelCostTable.tsx：group_by=model 明细表（模型/请求数/输入 Token/输出 Token/成本/延迟 p50/p95——分位数空值显示 —）；CallerSpend 排条组件（group_by=caller 按成本降序 + 占比进度条）；导出报表（csv.ts 复用）
-- [ ] T032 [US4] 手工验收 quickstart.md 场景 4（含 $0.00 与极小值格式化检查，FR-018）
+- [x] T030 [US4] console/src/features/usage/UsagePage.tsx：指标卡（summary 全量）+ TrendChart 复用（Token/费用双视图，R-11 分桶）；**空数据显示空态（复用 Empty 组件，SC-008）**
+- [x] T031 [US4] console/src/features/usage/ModelCostTable.tsx：group_by=model 明细表（模型/请求数/输入 Token/输出 Token/成本/延迟 p50/p95——分位数空值显示 —）；CallerSpend 排条组件（group_by=caller 按成本降序 + 占比进度条）；导出报表（csv.ts 复用）
+- [x] T032 [US4] 手工验收 quickstart.md 场景 4（含 $0.00 与极小值格式化检查，FR-018）
 
 **Checkpoint**: 用量页可独立验收。
 
@@ -136,9 +136,9 @@
 
 ### Implementation for User Story 5
 
-- [ ] T033 [US5] console/src/features/placeholder/PlaceholderPage.tsx：统一占位组件（页面标题 + "该页面依赖后续接口（M3/M4）"说明 + 原型 .empty 空态样式）；路由表 8 个无数据页（供应商/模型/路由/Prompt/应用/密钥/调试/对比）挂此组件；Prompt 页占位文案注明"现有 /v1/prompts API 已具备，接入属 M3"
-- [ ] T034 [US5] 响应式验收：900px 断点侧栏抽屉化（原型媒体查询已在 base.css，验证生效）；窄屏三数据页布局不破
-- [ ] T035 [US5] 生产构建产物检查：`npm run build && grep -ri "mockFetch\|VITE_API_MODE" dist/` 零命中（SC-007）；mock 模式全导航走通
+- [x] T033 [US5] console/src/features/placeholder/PlaceholderPage.tsx：统一占位组件（页面标题 + "该页面依赖后续接口（M3/M4）"说明 + 原型 .empty 空态样式）；路由表 8 个无数据页（供应商/模型/路由/Prompt/应用/密钥/调试/对比）挂此组件；Prompt 页占位文案注明"现有 /v1/prompts API 已具备，接入属 M3"
+- [x] T034 [US5] 响应式验收：900px 断点侧栏抽屉化（原型媒体查询已在 base.css，验证生效）；窄屏三数据页布局不破
+- [x] T035 [US5] 生产构建产物检查：`npm run build && grep -ri "mockFetch\|VITE_API_MODE" dist/` 零命中（SC-007）；mock 模式全导航走通
 
 **Checkpoint**: 全部 12 页可达、边界诚实标注。
 
