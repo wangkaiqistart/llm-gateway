@@ -142,6 +142,19 @@ class RetentionConfig(BaseModel):
     cleanup_interval_seconds: float = Field(default=3600, ge=0.1)
 
 
+# 管理控制台配置（console）。会话存储实现见 app/core/session.py，
+# 登录端点见 app/api/routes.py 的 /admin/session 三端点。
+# 本期只承载会话相关两个字段；SPA 静态托管（enabled 开关）属 M4 预留位，不提前实现（宪法 VII）。
+class ConsoleConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    # 管理会话有效期秒数；下限 60 秒防止误配成“登录即过期”。
+    # 会话存在进程内存（重启即全员登出，重新登录即可——单副本边界，与限流/熔断同约定）
+    session_ttl_seconds: int = Field(default=86400, ge=60)
+    # 登录端点防爆破限速：每分钟每来源 IP 允许的登录尝试次数。
+    # 同时作为登录令牌桶的 burst（允许 N 次瞬时突发后进入分钟速率）
+    login_rate_per_minute: int = Field(default=5, ge=1)
+
+
 # 单个上游供应商（provider，如 OpenAI、DeepSeek、本地 vLLM）的连接配置。
 # 对应 YAML 中 providers.<名称> 段；要求供应商提供 OpenAI 兼容（OpenAI-compatible）的接口。
 class ProviderConfig(BaseModel):
@@ -227,6 +240,7 @@ class GatewayConfig(BaseModel):
     stream_checkpoint: StreamCheckpointConfig = Field(default_factory=StreamCheckpointConfig)
     metrics: MetricsConfig = Field(default_factory=MetricsConfig)
     retention: RetentionConfig = Field(default_factory=RetentionConfig)
+    console: ConsoleConfig = Field(default_factory=ConsoleConfig)
     # 供应商字典：键是供应商名称（在 routes 中引用），值是连接配置。必填。
     providers: dict[str, ProviderConfig]
     # 模型别名字典：键是对外暴露的模型名，值是该别名的路由配置。必填。

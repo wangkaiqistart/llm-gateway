@@ -1,0 +1,68 @@
+// ============================================================================
+// mock 层：无后端开发模式的 fetch 拦截（~60 行查表实现，不用 MSW——R-10）。
+// 只被 api/client.ts 在 DEV 构建且 VITE_API_MODE=mock 时动态 import，
+// 生产构建 tree-shaking 后产物零命中（SC-007）。
+//
+// 支持的路径表：
+//   POST   /admin/session           登录（口令 demo / gw-admin-* 前缀）
+//   GET    /admin/session           探活（whoami）
+//   DELETE /admin/session           登出
+//   GET    /admin/usage             原始记录（忽略 since/until 过滤，返回全部种子）
+//   GET    /admin/usage/summary     聚合（按 group_by 分发）
+//   GET    /admin/routes            路由与熔断状态
+// 延迟 ~400ms 模拟网络；错误路径抛与 client.ts 相同语义的 ApiError。
+// ============================================================================
+
+import { ApiError } from '../api/client'
+import {
+  currentMockSession,
+  mockRecent,
+  mockRoutes,
+  mockSignIn,
+  mockSignOut,
+  mockSummary,
+} from './data'
+
+const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+
+/** 按 path + method 查表分发；类型签名与 client.ts 的 mockFetch 对齐 */
+export async function handleMock<T>(path: string, init?: RequestInit): Promise<T> {
+  await delay(400)
+  const method = (init?.method ?? 'GET').toUpperCase()
+  // 去掉 query string 后查表
+  const [route] = path.split('?')
+  const query = new URLSearchParams(path.split('?')[1] ?? '')
+
+  // ── 会话三端点 ──────────────────────────────────────────────
+  if (route === '/admin/session' && method === 'POST') {
+    const body = JSON.parse(String(init?.body ?? '{}')) as { key?: string }
+    if (!body.key) throw new ApiError(422, 'Invalid request', 'validation_error')
+    const session = mockSignIn(body.key)
+    if (!session) throw new ApiError(401, '管理密钥不正确或已失效', 'invalid_admin_api_key')
+    return session as T
+  }
+  if (route === '/admin/session' && method === 'GET') {
+    const session = currentMockSession()
+    if (!session) throw new ApiError(401, '会话已失效', 'session_invalid')
+    return session as T
+  }
+  if (route === '/admin/session' && method === 'DELETE') {
+    mockSignOut()
+    return undefined as T
+  }
+
+  // ── 数据端点 ────────────────────────────────────────────────
+  if (route === '/admin/usage') {
+    const limit = Number(query.get('limit') ?? 100)
+    return { data: mockRecent.slice(0, limit) } as T
+  }
+  if (route === '/admin/usage/summary') {
+    const groupBy = (query.get('group_by') ?? 'model') as 'model' | 'provider' | 'caller'
+    return mockSummary(groupBy) as T
+  }
+  if (route === '/admin/routes') {
+    return mockRoutes as T
+  }
+
+  throw new ApiError(404, `mock 层未实现的路径：${method} ${route}`, 'not_implemented')
+}

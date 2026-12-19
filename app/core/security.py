@@ -76,12 +76,38 @@ async def authenticate_admin(
     authorization: str | None = Header(default=None),
     x_api_key: str | None = Header(default=None),
 ) -> str:
-    """Authenticate administrative endpoints with a separate key set."""
+    """Authenticate administrative endpoints with a separate key set.
+
+    双通道（specs/002 R-8 顺序）：header（Bearer / x-api-key，脚本与监控通道，
+    零破坏）优先；header 缺失时凭 Cookie gw_admin_session 走内存会话校验
+    （浏览器通道，见 app/core/session.py）。
+    """
     configured = [
         item.get_secret_value()
         for item in request.app.state.config.admin_api_keys
         if item.get_secret_value()
     ]
+    supplied = x_api_key
+    if authorization and authorization.lower().startswith("bearer "):
+        supplied = authorization[7:].strip()
+    if supplied and any(hmac.compare_digest(supplied, candidate) for candidate in configured):
+        return key_fingerprint(supplied)
+
+    # ── Cookie 会话通道（specs/002-console-react FR-005）──────────────
+    # header 无效或缺失时尝试会话 Cookie；会话校验通过返回该会话
+    # 关联的指纹（登录密钥的指纹）。store 不存在时（旧调用形态）跳过，
+    # 保持既有行为——空 admin_api_keys 的开发模式分支在下方原样保留
+    store = getattr(request.app.state, "session_store", None)
+    if store is not None and not configured:
+        # 开发模式且无管理密钥：沿用下方既有放行/503 逻辑
+        pass
+    elif store is not None:
+        session_cookie = request.cookies.get("gw_admin_session")
+        if session_cookie:
+            fingerprint = store.validate(session_cookie)
+            if fingerprint is not None:
+                return fingerprint
+
     if not configured:
         if request.app.state.config.environment == "production":
             raise GatewayError(
@@ -91,9 +117,6 @@ async def authenticate_admin(
                 code="admin_auth_not_configured",
             )
         return await authenticate(request, authorization, x_api_key)
-    supplied = x_api_key
-    if authorization and authorization.lower().startswith("bearer "):
-        supplied = authorization[7:].strip()
     if not supplied or not any(hmac.compare_digest(supplied, candidate) for candidate in configured):
         raise GatewayError(
             "Invalid or missing admin API key",

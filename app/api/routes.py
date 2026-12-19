@@ -15,15 +15,19 @@
 
 from __future__ import annotations
 
+import hmac
+import logging
 import time
+from datetime import datetime, timezone
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, Query, Request
-from fastapi.responses import JSONResponse, PlainTextResponse, StreamingResponse
+from fastapi import APIRouter, Cookie, Depends, Query, Request
+from fastapi.responses import JSONResponse, PlainTextResponse, Response, StreamingResponse
+from pydantic import BaseModel, SecretStr
 
 from app.core.errors import GatewayError
 from app.core.metrics import render_prometheus
-from app.core.security import authenticate, authenticate_admin
+from app.core.security import authenticate, authenticate_admin, key_fingerprint
 from app.schemas import (
     ChatCompletionRequest,
     ModelList,
@@ -36,6 +40,8 @@ from app.schemas import (
 
 # 路由器对象，在 app/main.py 中通过 app.include_router(router) 挂载
 router = APIRouter()
+
+logger = logging.getLogger(__name__)
 
 
 # 组合依赖：先鉴权，再限流。
@@ -248,6 +254,135 @@ def _validated_time_range(since: str | None, until: str | None) -> tuple[str | N
             code="invalid_time_range",
         )
     return since_norm, until_norm
+
+
+# ============================================================================
+# 管理控制台会话三端点（specs/002-console-react US1）。
+# 契约：specs/002-console-react/contracts/session-api.md（单一真源）。
+# 安全要点（宪法 V / FR-007）：登录密钥用后即弃——只记来源指纹与结果码，
+# 请求体（含密钥）不出现在任何日志路径；Cookie 属性 HttpOnly + SameSite=Strict。
+# ============================================================================
+
+# Cookie 名是前后端共享常量（前端无需读值——HttpOnly 也读不到）
+SESSION_COOKIE = "gw_admin_session"
+
+
+# 登录请求体：key 用 SecretStr 包裹防止被意外打印（str() 只显示 ***）
+class SessionLoginRequest(BaseModel):
+    key: SecretStr
+
+
+# 内部工具：取登录端点的来源标识（IP 指纹，用于限速与日志）。
+# 测试里 ASGITransport 的 client.host 是 "126.0.0.1" 之类的占位值，够用
+def _client_fingerprint(request: Request) -> str:
+    return key_fingerprint(request.client.host if request.client else None)
+
+
+# 内部工具：与既有 authenticate_admin 相同的常数时间比对，
+# 返回 (是否通过, 匹配密钥明文)。比对逻辑独立一份是因为登录端点
+# 需要拿到「通过与否」而不是直接抛 401（还要叠加限速语义）
+def _match_admin_key(supplied: str, request: Request) -> bool:
+    configured = [
+        item.get_secret_value()
+        for item in request.app.state.config.admin_api_keys
+        if item.get_secret_value()
+    ]
+    if not configured:
+        return False
+    return any(hmac.compare_digest(supplied, candidate) for candidate in configured)
+
+
+# 端点 1：登录（创建会话）。
+# 不挂 authenticate_admin 依赖——它就是认证入口；受独立限速器保护（FR-006）。
+@router.post("/admin/session")
+async def session_login(payload: SessionLoginRequest, request: Request) -> JSONResponse:
+    source = _client_fingerprint(request)
+    # 防爆破限速：只影响登录端点，不影响已建立的会话（独立令牌桶，按来源计数）
+    await request.app.state.login_limiter.check(source)
+
+    supplied = payload.key.get_secret_value()
+    config = request.app.state.config
+    configured = [item for item in config.admin_api_keys if item.get_secret_value()]
+
+    if configured:
+        # 正常模式：常数时间比对（密钥错误统一 401，不提示哪个字段错）
+        if not _match_admin_key(supplied, request):
+            logger.info("admin login rejected source=%s", source)  # 只记指纹与结果
+            raise GatewayError(
+                "Invalid or missing admin API key",
+                status_code=401,
+                error_type="authentication_error",
+                code="invalid_admin_api_key",
+            )
+        fingerprint = key_fingerprint(supplied)
+    else:
+        # 开发模式（admin_api_keys 为空）：非 production 直接放行，
+        # 身份指纹取来源 IP（与网关侧「空 Key=开发模式」语义一致，FR-008）
+        if config.environment == "production":
+            # 生产环境无管理密钥：沿用既有 503 拒绝（不因登录体系改变）
+            raise GatewayError(
+                "Admin API is not configured",
+                status_code=503,
+                error_type="configuration_error",
+                code="admin_auth_not_configured",
+            )
+        fingerprint = source
+
+    # 签发会话并下发 Cookie（属性见契约端点 1；Max-Age 跟随 TTL 配置）
+    store = request.app.state.session_store
+    token, expires_at = store.sign_in(fingerprint)
+    logger.info("admin login ok source=%s", source)
+    response = JSONResponse(
+        {
+            "name": "管理员",  # 单角色固定文案（多管理员命名属 M5+）
+            "role": "admin",
+            "fingerprint": fingerprint,
+            "expires_at": datetime.fromtimestamp(expires_at, tz=timezone.utc).isoformat(),
+        }
+    )
+    response.set_cookie(
+        SESSION_COOKIE,
+        token,
+        httponly=True,
+        samesite="strict",
+        path="/",
+        max_age=config.console.session_ttl_seconds,
+    )
+    return response
+
+
+# 端点 2：探活（whoami）。凭 Cookie 校验会话；不挂 authenticate_admin——
+# 它回答的就是「这个 Cookie 还有效吗」（本端点不接受 header，见契约端点 2）
+@router.get("/admin/session")
+async def session_whoami(
+    request: Request, gw_admin_session: str | None = Cookie(default=None)
+) -> JSONResponse:
+    if not gw_admin_session:
+        raise GatewayError(
+            "Session is invalid", status_code=401, error_type="authentication_error", code="session_invalid"
+        )
+    fingerprint = request.app.state.session_store.validate(gw_admin_session)
+    if fingerprint is None:
+        raise GatewayError(
+            "Session is invalid", status_code=401, error_type="authentication_error", code="session_invalid"
+        )
+    # 返回体形状与登录成功一致；过期时间从 store 侧重新查询
+    return JSONResponse({"name": "管理员", "role": "admin", "fingerprint": fingerprint})
+
+
+# 端点 3：登出（销毁会话）。幂等——无效 Cookie 也 204（登出不该因会话已死而报错）
+@router.delete("/admin/session")
+async def session_logout(
+    request: Request, gw_admin_session: str | None = Cookie(default=None)
+) -> Response:
+    if gw_admin_session:
+        request.app.state.session_store.revoke(gw_admin_session)
+    response = Response(status_code=204)
+    # 清除 Cookie：同名同路径同属性 + Max-Age=0
+    response.set_cookie(
+        SESSION_COOKIE, "", httponly=True, samesite="strict", path="/", max_age=0
+    )
+    return response
 
 
 # 管理接口：查看路由配置和各供应商的熔断状态，方便排查“请求为什么没打到某个供应商”。

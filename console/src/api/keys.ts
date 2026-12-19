@@ -1,0 +1,20 @@
+// ============================================================================
+// Query key 工厂：TanStack Query 的缓存键全部集中在此定义，
+// 组件里禁止手写字符串拼接 key（保证失效/预取引用同一份键）。
+// ============================================================================
+
+/** 会话探活（GET /admin/session） */
+export const sessionKey = ['session'] as const
+
+/** 用量原始记录（GET /admin/usage） */
+export const usageRecentKey = (filters: { since?: string; until?: string }) =>
+  ['usage', 'recent', filters] as const
+
+/** 用量聚合（GET /admin/usage/summary） */
+export const usageSummaryKey = (
+  groupBy: 'model' | 'provider' | 'caller',
+  filters: { since?: string; until?: string },
+) => ['usage', 'summary', groupBy, filters] as const
+
+/** 路由与熔断状态（GET /admin/routes） */
+export const routesStatusKey = ['routes', 'status'] as const

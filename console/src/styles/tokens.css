@@ -1,0 +1,4 @@
+/* 设计令牌：颜色/圆角/断点/动效曲线（与 docs/console 原型同源）。
+   Inter 字体改由 @fontsource-variable/inter 自托管导入（main.tsx），
+   替代原型的 base64 内联 @font-face。 */
+:root{--blue:#2959e8;--soft:#edf2ff;--ink:#191f2c;--text:#494f60;--gray:#717a8a;--line:#e5e8ee;--wash:#f7f8fa;--green:#078562;--orange:#b66310;--red:#cf4343;--nav:228px;--curve:cubic-bezier(.22,1,.36,1)}

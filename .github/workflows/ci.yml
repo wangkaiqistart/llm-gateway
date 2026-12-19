@@ -42,6 +42,33 @@ jobs:
         run: uv run pytest -v
 
   # ============================================================================
+  # 管理控制台前端（console/）：类型检查零错误 + 生产构建成功。
+  # npm 严格按 package-lock.json 恢复（npm ci），依赖不漂移。
+  # ============================================================================
+  console:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 安装 Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: console/package-lock.json
+
+      - name: 安装依赖（锁定版）
+        run: cd console && npm ci
+
+      - name: 类型检查
+        run: cd console && npx tsc --noEmit
+
+      # npm run build 内含 tsc --noEmit + vite build，产物仅验证不部署
+      # （Docker 多阶段构建与 SPA 挂载属 M4）
+      - name: 生产构建
+        run: cd console && npm run build
+
+  # ============================================================================
   # Docker 镜像构建：PR 上只验证「能构建成功」，不打标签不推送；
   # 推送 main 时构建多平台镜像并推到 ghcr.io，打 latest 和短 commit 两类标签。
   # 发布 release 版本（git tag v*）时额外打语义化版本标签，作为正式发布通道。

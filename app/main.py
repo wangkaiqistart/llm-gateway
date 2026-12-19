@@ -29,11 +29,12 @@ from fastapi.responses import JSONResponse
 
 from app import __version__
 from app.api.routes import router
-from app.config import GatewayConfig, load_config
+from app.config import GatewayConfig, RateLimitConfig, load_config
 from app.core.access_log import AccessLogMiddleware
 from app.core.errors import GatewayError, gateway_error_handler
 from app.core.metrics import MetricsRegistry
 from app.core.rate_limit import InMemoryRateLimiter
+from app.core.session import AdminSessionStore
 from app.services.gateway import GatewayService
 from app.services.prompts import PromptRepository
 from app.services.retention import RetentionService
@@ -91,6 +92,17 @@ def create_app(
         app.state.rate_limiter = InMemoryRateLimiter(gateway_config.rate_limit)
         # 指标注册表：进程内聚合，与限流/熔断同级的轻量组件（宪法原则 V）
         app.state.metrics = MetricsRegistry()
+        # 管理控制台会话存储（/admin/session 三端点读写）与登录限速器：
+        # 会话在进程内存（重启即全员登出，单副本边界）；登录限速复用业务
+        # 限流器的令牌桶，但独立实例、按来源 IP 指纹计数，只保护登录端点
+        app.state.session_store = AdminSessionStore(gateway_config.console.session_ttl_seconds)
+        app.state.login_limiter = InMemoryRateLimiter(
+            RateLimitConfig(
+                requests_per_minute=gateway_config.console.login_rate_per_minute,
+                # burst 与分钟速率同值：允许 N 次瞬时突发后进入分钟速率
+                burst=gateway_config.console.login_rate_per_minute,
+            )
+        )
         app.state.gateway = GatewayService(
             gateway_config, model_router, upstream, prompts, usage, metrics=app.state.metrics
         )

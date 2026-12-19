@@ -4,7 +4,7 @@
 # 用法：make <target>，例如 make install / make test / make lint
 # ============================================================================
 
-.PHONY: install run test test-one lint typecheck check docker pre-commit clean
+.PHONY: install run test test-one lint typecheck check docker pre-commit clean console-install console-dev console-build
 
 # 安装依赖（含 dev 工具链），按 uv.lock 精确恢复环境
 install:
@@ -45,3 +45,16 @@ pre-commit:
 clean:
 	rm -rf .pytest_cache .ruff_cache .coverage
 	find . -type d -name __pycache__ -prune -exec rm -rf {} +
+
+# ── 管理控制台前端（console/，独立 npm 包）──────────────────────────────
+# 安装前端依赖（首次或 package.json 变更后）
+console-install:
+	cd console && npm install
+
+# 前端开发服务器（5173，/v1 与 /admin 代理到本地网关 8000，需先 make run）
+console-dev:
+	cd console && npm run dev
+
+# 前端类型检查 + 生产构建（门禁同款：tsc --noEmit + vite build）
+console-build:
+	cd console && npm run build
