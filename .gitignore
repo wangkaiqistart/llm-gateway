@@ -19,6 +19,7 @@ __pycache__/
 
 # 本地工具、IDE 与临时产物
 .DS_Store
+.claude/settings.local.json
 .agents/
 .idea/
 .jbeval/
