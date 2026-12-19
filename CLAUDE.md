@@ -87,12 +87,21 @@ GatewayConfig ─┬─► run_migrations    schema 版本化迁移（core/migra
 - **鉴权（core/security.py）**：`Authorization: Bearer` 或 `x-api-key`；Key 只存 SHA-256 前 16 位指纹（用于限流和记账，不存明文）。`api_keys` 配置为空 = 开发模式（不鉴权，按 IP 指纹限流）。管理接口（`/admin/*`）用独立的 `admin_api_keys`。
 - **Prompt 注入**：请求中网关私有字段 `gateway_prompt` 引用模板，`prepare_body` 渲染后注入（Chat → messages 首/尾；Responses → instructions 拼接），随后删掉该字段再转发上游。
 
+### 可观测性（core/metrics.py、core/access_log.py、services/retention.py、core/migration.py）
+
+- **指标（/metrics）**：`MetricsRegistry` 手写 Prometheus 文本格式（零新依赖），Counter + 固定桶直方图；GatewayService 在关键点旁路上报（try/except 兜底，观测失败不影响业务）；熔断 gauge 渲染时直接从 `ModelRouter.status()` 拉取（单一真值）。`metrics.auth_required` 可配置，production 强制 true。
+- **访问日志（AccessLogMiddleware）**：每个业务请求一行 key=value 日志；request_id/identity/model 通过 `request.state` 从路由层和 GatewayService 传递；噪音路径（/healthz /readyz /metrics）不记录；只记指纹不记明文 Key。
+- **用量聚合（/admin/usage/summary）**：SQL GROUP BY 聚合 + 分位数进程内最近秩法；`/admin/usage` 支持 since/until（ISO 8601，query 里未编码的时区 `+` 被还原容忍）；时间解析归一化在 `usage.parse_time_param`。
+- **数据保留（RetentionService）**：lifespan 中 create_task 启动、关闭时 cancel + gather 优雅取消；单轮失败记日志下轮重试；不提供禁用开关。
+- **Schema 迁移（core/migration.py）**：`MIGRATIONS` 线性版本列表，已发布的迁移永不修改；`schema_version` 单行表，无表/无行视为 v0（存量库识别）；每步单独 commit，失败即启动中止；版本高于代码拒绝迁移。两个 Repository 的 `initialize()` 已薄壳化为调用 `run_migrations`。
+
 ### 配置（app/config.py）
 
 - YAML + `${ENV_VAR}` / `${ENV_VAR:-默认值}` 环境变量展开（密钥放 .env，不进配置文件）。
 - 所有配置模型 `extra="forbid"`，启动时 Pydantic 校验失败直接拒绝启动（fail fast）。
-- 跨字段校验在 `model_validator(mode="after")`：路由引用的 provider 必须已定义；`environment: production` 强制要求非空 api_keys/admin_api_keys 且开启限流。
+- 跨字段校验在 `model_validator(mode="after")`：路由引用的 provider 必须已定义；`environment: production` 强制要求非空 api_keys/admin_api_keys、开启限流，且 `metrics.enabled` 时 `metrics.auth_required=true`（第四条底线）。
 - `database_url` 相对路径以**配置文件所在目录**为基准解析（不是工作目录）。
+- 保留策略默认值：用量 90 天 / 检查点 24 小时 / 每小时清理（`retention` 段）。
 
 ### 请求模型（app/schemas.py）
 

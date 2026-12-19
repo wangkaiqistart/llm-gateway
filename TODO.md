@@ -21,50 +21,31 @@
 
 ## 第一梯队：补全现有承诺，价值最高
 
+> ✅ **第一梯队已全部完成**（2026-12-20，spec `specs/001-observability-usage-analytics/`）：
+> /metrics 指标端点（13 个指标族）、访问日志中间件、用量聚合端点（含时间过滤与分位数）、
+> 数据保留清理、schema 版本化迁移。索引（provider/caller + created_at 组合索引）已随迁移 v1 交付。
+
 ### 1. 可观测性（上生产的前提）
 
-README「当前边界」已明确列出，但尚未实现：
+- [x] `GET /metrics` Prometheus 格式指标端点
+- [x] 访问日志中间件
 
-- [ ] `GET /metrics` Prometheus 格式指标端点（挂在 `/admin` 鉴权或独立暴露）
-  - 请求总数 / 错误率 / 延迟分布（按接口、按模型别名、按供应商维度）
-  - TTFT 分布（流式）
-  - 每供应商熔断状态、连续失败计数
-  - 重试 / fallback 次数累计
-  - 上游错误分类计数（retryable vs non-retryable）
-  - 实现提示：进程内聚合（与限流/熔断同级），不引入新存储，注意宪法原则 V
-- [ ] 访问日志中间件
-  - 每个请求一行结构化日志：request_id、身份指纹、模型别名、接口、状态码、耗时
-  - 排除 `/healthz`、`/readyz`、`/metrics` 噪音
-  - 日志中禁止出现明文 API Key（宪法原则 V 硬性要求）
+### 2. 用量聚合统计 API
 
-### 2. 用量聚合统计 API（控制台接入的硬前提）
-
-当前 `GET /admin/usage` 只有 `recent(limit)` 拉原始行（`app/services/usage.py`）：
-
-- [ ] 时间范围过滤（`since` / `until` 查询参数）
-- [ ] 分组聚合端点（如 `GET /admin/usage/summary`）：
-  - 按模型别名 / 供应商 / 调用方分组
-  - 汇总请求数、成功/失败/取消数、错误率
-  - 汇总 tokens（输入/输出/缓存）与成本
-  - 延迟与 TTFT 的 p50 / p95 / p99（SQLite 可拉聚合行后进程内计算分位数）
-- [ ] 为聚合查询补索引（如 `api_key_hash + created_at` 组合索引），避免全表扫描
-- [ ] 端到端测试：写入若干记录后验证聚合数值正确
+- [x] 时间范围过滤（`since` / `until` 查询参数）
+- [x] 分组聚合端点（`GET /admin/usage/summary`）
+- [x] 为聚合查询补索引
+- [x] 端到端测试（含 10 万行性能冒烟）
 
 ### 3. 数据保留与清理
 
-`usage_events` / `stream_checkpoints` 只增不删，长期运行 SQLite 无限膨胀：
-
-- [ ] 配置项：`retention_days`（usage_events）与 `checkpoint_retention_hours`（stream_checkpoints）
-- [ ] 后台定时清理任务（在 `app/main.py` lifespan 中启动 asyncio 任务，关闭时优雅取消）
-- [ ] README「当前边界」同步登记该能力
+- [x] 配置项（`retention` 段）
+- [x] 后台定时清理任务
+- [x] README「当前边界」同步登记
 
 ### 4. SQLite schema 迁移机制
 
-当前只有 `CREATE TABLE IF NOT EXISTS`，将来加列老库直接崩：
-
-- [ ] 新增 `schema_version` 表，记录当前库结构版本
-- [ ] 启动时按版本顺序执行迁移脚本（最简单的线性迁移，不引入 Alembic 级复杂度，宪法原则 VII）
-- [ ] 将现有两张表（usage_events / stream_checkpoints / prompts）的建表纳入版本 1
+- [x] `schema_version` 表 + 线性迁移执行器（`app/core/migration.py`）
 
 ---
 
