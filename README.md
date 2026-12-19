@@ -200,7 +200,54 @@ models:
         api: chat
 ```
 
-生产环境必须显式配置 `GATEWAY_API_KEY` 和独立的 `GATEWAY_ADMIN_API_KEY`，不应依赖匿名开发模式。多副本部署时，限流和熔断状态应迁移到 Redis，业务账本应迁移到 PostgreSQL 或独立用量服务。
+生产环境必须显式配置 `GATEWAY_API_KEY` 和独立的 `GATEWAY_ADMIN_API_KEY`，不应依赖匿名开发模式。`environment: production` 时指标端点必须开启鉴权（`metrics.auth_required: true`），这是启动校验的第四条底线。多副本部署时，限流和熔断状态应迁移到 Redis，业务账本应迁移到 PostgreSQL 或独立用量服务。
+
+## 可观测性
+
+### 指标端点（Prometheus）
+
+`GET /metrics` 输出 Prometheus 文本格式，进程内聚合、零外部依赖：
+
+```bash
+curl -s http://localhost:8000/metrics
+# 需要鉴权时（metrics.auth_required: true）：
+curl -s http://localhost:8000/metrics -H "Authorization: Bearer <admin-key>"
+```
+
+指标族（13 个）覆盖：请求总数 / 错误数 / 时延直方图（按接口、模型别名）、流式 TTFT 直方图、每供应商熔断状态与连续失败、重试与 fallback 累计、上游错误按可重试性分类、结构化修复次数。抓取配置：
+
+```yaml
+# prometheus.yml
+scrape_configs:
+  - job_name: llm-gateway
+    static_configs: [{ targets: ["网关地址:8000"] }]
+    authorization: { credentials: "<管理密钥>" }   # auth_required: true 时需要
+```
+
+### 访问日志
+
+每个业务请求一行结构化日志（`request_id` / 身份指纹 / 模型别名 / 路径 / 状态码 / 耗时），健康检查与指标端点不产生日志；日志中只有 SHA-256 指纹，永不出现明文 API Key。流式请求的访问日志在流结束后输出。
+
+### 用量聚合统计
+
+```bash
+# 按模型别名分组（也可 group_by=provider / caller），支持 since/until 时间过滤
+curl -s "http://localhost:8000/admin/usage/summary?group_by=model&since=2026-12-13T00:00:00Z" \
+  -H "Authorization: Bearer <admin-key>"
+
+# 原始记录查询同样支持时间过滤
+curl -s "http://localhost:8000/admin/usage?since=2026-12-13T00:00:00Z" -H "Authorization: Bearer <admin-key>"
+```
+
+每组返回请求数、成功/失败/取消数、错误率、Token 汇总、成本汇总、时延与 TTFT 的 p50/p95/p99（进程内最近秩法）。`group_by=provider` 额外返回 `unattributed_requests`（所有路由都失败、无法归属供应商的请求数）。这是管理控制台「运行概览 / 趋势图」的数据源。
+
+### 数据保留与清理
+
+`retention` 配置段控制（默认：用量记录保留 90 天、流式检查点保留 24 小时、每小时清理一轮）。后台任务自动删除过期数据，不提供禁用开关——想等效禁用就把保留期设成极大值。
+
+### Schema 迁移
+
+数据库结构由 `schema_version` 表版本化管理，启动时自动应用缺失的迁移步骤；存量库（迁移机制之前建出的）识别为版本 0 无损收编，版本高于代码时拒绝启动。
 
 ## 测试与质量门禁
 
@@ -219,6 +266,8 @@ uv run ruff check .
 - JSON Schema 校验和自动修复
 - Prompt 版本、变量渲染和注入
 - 限流和用量成本记录
+- 指标端点、访问日志与用量聚合
+- 数据保留清理与 schema 迁移
 
 ## 复刻实施顺序
 
@@ -236,12 +285,20 @@ uv run ruff check .
 
 ## 当前边界
 
-本项目第一阶段以“行为复刻和本地可运行”为目标，后续再处理生产化增强，包括：
+本项目第一阶段以“行为复刻和本地可运行”为目标；指标、日志、用量聚合、数据保留与
+schema 迁移等可观测性基建已落地。当前已知边界：
 
-- Redis 分布式限流和熔断
+- Redis 分布式限流和熔断（多副本时状态各实例独立）
 - PostgreSQL 用量账本
-- 管理员独立权限
-- 指标、日志和 Trace
 - 上游供应商健康检查
-- 流式 checkpoint 的加密、过期和租户隔离
-- 更严格的配置字段校验
+- 流式 checkpoint 的加密、过期策略与租户隔离（保留期清理已实现）
+- 指标为 Prometheus 文本协议子集：支持 counter/gauge/直方图桶/标签转义，
+  不支持 exemplars、native histograms、OpenMetrics 元数据
+- 指标与熔断状态随进程重启归零（Prometheus counter 语义，靠 `rate()` 处理）；
+  多副本部署各实例独立暴露，由抓取端按 instance 标签聚合
+- 保留清理只删除数据释放空间供复用，SQLite 文件体积不会自动缩小
+  （需要 VACUUM，会锁库，暂不引入）
+- 聚合分位数对查询范围内的数据即时计算（最近秩法，精确值）；
+  指标侧直方图为桶插值近似，两者口径不同
+- 访问日志为 key=value 单行文本（非 JSON 结构化日志），流式请求的
+  日志在流结束后输出

@@ -114,6 +114,34 @@ class StreamCheckpointConfig(BaseModel):
     max_chars: int = Field(default=200_000, ge=1_000, le=10_000_000)
 
 
+# 指标端点配置（/metrics，Prometheus 文本格式）。实现见 app/core/metrics.py。
+# 指标全部在网关进程内聚合，不依赖任何外部存储或组件。
+class MetricsConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    # 是否暴露 GET /metrics 路由；false 时该端点返回 404（等于功能下线）
+    enabled: bool = True
+    # 是否要求管理密钥鉴权（与 /admin/* 同一套 admin_api_keys）。
+    # 内网部署 + 由反向代理控制可达性时可设 false，降低 Prometheus 抓取配置的摩擦；
+    # 但 environment: production 时强制要求 true（见 GatewayConfig.validate_routes 的第四条底线），
+    # 因为指标含模型别名、供应商名、调用量等业务敏感信息。
+    auth_required: bool = False
+
+
+# 数据保留与清理配置（retention）。后台清理任务实现见 app/services/retention.py。
+# 注意：不提供“禁用清理”开关——长期不清理会让 SQLite 无限膨胀；
+# 想等效禁用就把保留期设成极大值（如 100 年），意图更显式。
+class RetentionConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    # usage_events 用量记录的保留天数；超过的行会被后台任务周期删除
+    usage_retention_days: int = Field(default=90, ge=1)
+    # stream_checkpoints 流式检查点的保留小时数；超过的行会被后台任务周期删除。
+    # 检查点只是断线找回用的临时内容，保留期通常远短于用量记录
+    checkpoint_retention_hours: int = Field(default=24, ge=1)
+    # 后台清理任务的执行间隔秒数；下限 0.1 秒（允许测试快速触发），
+    # 生产环境应保持小时级（默认 3600），避免无谓的数据库轮询
+    cleanup_interval_seconds: float = Field(default=3600, ge=0.1)
+
+
 # 单个上游供应商（provider，如 OpenAI、DeepSeek、本地 vLLM）的连接配置。
 # 对应 YAML 中 providers.<名称> 段；要求供应商提供 OpenAI 兼容（OpenAI-compatible）的接口。
 class ProviderConfig(BaseModel):
@@ -197,6 +225,8 @@ class GatewayConfig(BaseModel):
     circuit_breaker: CircuitBreakerConfig = Field(default_factory=CircuitBreakerConfig)
     rate_limit: RateLimitConfig = Field(default_factory=RateLimitConfig)
     stream_checkpoint: StreamCheckpointConfig = Field(default_factory=StreamCheckpointConfig)
+    metrics: MetricsConfig = Field(default_factory=MetricsConfig)
+    retention: RetentionConfig = Field(default_factory=RetentionConfig)
     # 供应商字典：键是供应商名称（在 routes 中引用），值是连接配置。必填。
     providers: dict[str, ProviderConfig]
     # 模型别名字典：键是对外暴露的模型名，值是该别名的路由配置。必填。
@@ -226,6 +256,10 @@ class GatewayConfig(BaseModel):
                 raise ValueError("Production requires at least one non-empty admin_api_keys value")
             if not self.rate_limit.enabled:
                 raise ValueError("Production requires rate_limit.enabled=true")
+            # 第四条生产底线：指标端点开启时必须要求管理密钥鉴权，
+            # 因为 /metrics 暴露模型别名、供应商名、调用量等业务敏感信息
+            if self.metrics.enabled and not self.metrics.auth_required:
+                raise ValueError("Production requires metrics.auth_required=true when metrics.enabled")
         return self
 
 

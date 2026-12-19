@@ -40,6 +40,11 @@ from fastapi import Request
 
 from app.config import GatewayConfig, RouteTarget
 from app.core.errors import GatewayError, StructuredOutputError, UpstreamError, error_payload
+from app.core.metrics import (
+    REQUEST_DURATION_BUCKETS,
+    TTFT_BUCKETS,
+    MetricsRegistry,
+)
 from app.schemas import PromptReference
 from app.services.prompts import PromptRepository
 from app.services.router import ModelRouter
@@ -58,6 +63,7 @@ logger = logging.getLogger(__name__)
 class GatewayService:
     # 依赖的各个组件都通过构造函数传入（依赖注入），测试时可以替换成假对象。
     # 整个应用只创建一个 GatewayService 实例（见 app/main.py 的 lifespan）。
+    # metrics 是可选的：不传时所有埋点静默跳过（向后兼容既有调用方）
     def __init__(
         self,
         config: GatewayConfig,
@@ -65,12 +71,57 @@ class GatewayService:
         upstream: UpstreamClient,
         prompts: PromptRepository,
         usage: UsageRepository,
+        metrics: MetricsRegistry | None = None,
     ) -> None:
         self.config = config
         self.router = router
         self.upstream = upstream
         self.prompts = prompts
         self.usage = usage
+        self.metrics = metrics
+
+    # 指标旁路上报的统一入口：任何观测失败只记日志，绝不影响业务请求。
+    # 与 _record_usage_safely 同一哲学（宪法原则 V：观测是辅助功能）。
+    # 参数与 MetricsRegistry 方法一一对应，直接转发
+    def _observe(self, method: str, *args: Any, **kwargs: Any) -> None:
+        if self.metrics is None:
+            return
+        try:
+            getattr(self.metrics, method)(*args, **kwargs)
+        except Exception:
+            logger.exception("Failed to record metric %s", method)
+
+    # 请求级指标收尾（成功/失败/取消统一入口）。
+    # 参数：
+    #   api      "chat" 或 "responses"（指标 endpoint 标签用短名，data-model.md §2.1）
+    #   event    已填充完毕的用量事件，指标字段全部从它读取
+    #   duration_ms  请求总耗时（毫秒）
+    def _report_request_metrics(self, api: str, event: UsageEvent, duration_ms: float) -> None:
+        # 指标中的 model 标签统一用客户端请求的别名；锁定路由（别名::供应商::模型）
+        # 时取别名部分，避免标签基数膨胀
+        model_label = event.requested_model.split("::")[0]
+        self._observe(
+            "inc_counter", "gateway_requests_total", endpoint=api, model=model_label, status=event.status
+        )
+        if event.status == "error" and event.error_type:
+            self._observe(
+                "inc_counter",
+                "gateway_request_errors_total",
+                endpoint=api,
+                model=model_label,
+                error_type=event.error_type,
+            )
+        self._observe(
+            "observe_histogram",
+            "gateway_request_duration_ms",
+            duration_ms,
+            buckets=REQUEST_DURATION_BUCKETS,
+            endpoint=api,
+            model=model_label,
+        )
+        # TTFT 不在这里计入：非流式请求的 first_token_ms 恒为 None（现有行为），
+        # 流式请求的 TTFT 已在首字节时刻单独计入（见 stream 的埋点），
+        # 收尾再计会重复。留此注释说明口径，防止将来误加。
 
     # 预处理请求体：去掉网关扩展字段，并把 Prompt 模板的渲染结果注入请求。
     # 参数：
@@ -113,10 +164,13 @@ class GatewayService:
 
     # 处理非流式请求：带重试、故障转移和结构化输出修复。
     # 参数：
-    #   api          "chat" 或 "responses"
-    #   body         prepare_body 处理后的请求体
-    #   identity     调用方身份指纹
-    #   prompt_meta  (模板 ID, 模板版本)
+    #   api             "chat" 或 "responses"
+    #   body            prepare_body 处理后的请求体
+    #   identity        调用方身份指纹
+    #   prompt_meta     (模板 ID, 模板版本)
+    #   client_request  可选的客户端请求对象；传入时把 request_id 回写到
+    #                   request.state，供访问日志中间件在响应阶段读取。
+    #                   默认 None 保持既有调用方（如测试直接调服务层）兼容
     # 返回值：(上游响应体, 网关请求 ID)
     # 可能抛出：
     #   GatewayError       路由不存在（404）/ 没有健康路由（503）
@@ -128,9 +182,13 @@ class GatewayService:
         body: dict[str, Any],
         identity: str,
         prompt_meta: tuple[str | None, int | None],
+        client_request: Request | None = None,
     ) -> tuple[dict[str, Any], str]:
         # 请求 ID：req_ 前缀 + 32 位随机十六进制，同时作为用量记录的主键
         request_id = f"req_{uuid.uuid4().hex}"
+        # 回写请求 ID 给访问日志中间件（生成即写，后续任何失败路径都能拿到）
+        if client_request is not None:
+            client_request.state.request_id = request_id
         # perf_counter 是高精度计时器，适合测量耗时（不受系统时间调整影响）
         started = time.perf_counter()
         requested_model = str(body["model"])
@@ -185,15 +243,38 @@ class GatewayService:
                             last_error = exc
                             # 每次失败都计入熔断统计（包括重试中的失败）
                             self.router.record_failure(target.provider)
+                            # 指标：上游错误按可重试性分类计数（FR-005）
+                            self._observe(
+                                "inc_counter",
+                                "gateway_upstream_errors_total",
+                                provider=target.provider,
+                                retryable=str(exc.retryable).lower(),
+                            )
                             # 不可重试的错误（如 400、401），或者重试次数已经用完：放弃这条路由，换下一条
                             if not exc.retryable or attempt + 1 >= self.config.retry.max_attempts_per_route:
                                 break
                             event.retries += 1
+                            # 指标：同路由重试计数（FR-004）
+                            self._observe(
+                                "inc_counter",
+                                "gateway_retries_total",
+                                provider=target.provider,
+                                model=requested_model.split("::")[0],
+                            )
                             # 等待一段时间再重试，给上游恢复的时间
                             await self._backoff(attempt)
                     if result is not None:
                         # 记录成功路由在候选列表中的下标，0 表示首选路由就成功了，没有发生故障转移
                         event.fallbacks = route_index
+                        # 指标：每次路由切换 +1（route_index > 0 意味着经历了 route_index 次切换，
+                        # 与 UsageEvent.fallbacks 候选下标口径独立，见 contracts/metrics-api.md 契约第 6 条）
+                        if route_index > 0:
+                            self._observe(
+                                "inc_counter",
+                                "gateway_fallbacks_total",
+                                amount=route_index,
+                                model=requested_model.split("::")[0],
+                            )
                         break
                 # 所有路由都失败了。正常情况下 last_error 一定有值，"or" 后面的默认错误只是兜底
                 if result is None or selected is None:
@@ -213,6 +294,12 @@ class GatewayService:
                         raise
                     structured_attempt += 1
                     event.retries += 1
+                    # 指标：结构化输出修复重试计数
+                    self._observe(
+                        "inc_counter",
+                        "gateway_structured_repairs_total",
+                        model=requested_model.split("::")[0],
+                    )
                     # 构造修复请求：在原对话后追加“模型上次的输出”和“修复指令”，
                     # 让模型看到自己错在哪里，然后进入下一轮 while 循环重新请求
                     working_body = self._body_with_repair(
@@ -233,6 +320,8 @@ class GatewayService:
                 event.cost_usd = self.usage.calculate_cost(
                     event.upstream_model, event.input_tokens, event.output_tokens, event.cached_tokens
                 )
+            # 指标：请求级收尾（计数 + 延迟直方图；流式场景无 TTFT，非流式才有 first_token）
+            self._report_request_metrics(api, event, event.latency_ms)
             await self._record_usage_safely(event)
 
     # 处理流式（SSE）请求。
@@ -254,6 +343,11 @@ class GatewayService:
         client_request: Request,
     ) -> tuple[AsyncIterator[bytes], str]:
         request_id = f"req_{uuid.uuid4().hex}"
+        # 回写请求 ID 给访问日志中间件（流式场景：响应头 X-Request-ID 与日志能对上）。
+        # getattr 防御：测试里传入的假请求对象可能没有 state 属性，回写失败不影响业务
+        state = getattr(client_request, "state", None)
+        if state is not None:
+            state.request_id = request_id
         requested_model = str(body["model"])
         event = UsageEvent(
             request_id=request_id,
@@ -299,6 +393,15 @@ class GatewayService:
                             event.provider = target.provider
                             event.upstream_model = target.model
                             event.fallbacks = route_index
+                            # 指标：每次路由切换 +1。流式在成功建立连接时更新路由信息，
+                            # 切到非首选路由说明前面的路由尝试失败了
+                            if route_index > 0:
+                                self._observe(
+                                    "inc_counter",
+                                    "gateway_fallbacks_total",
+                                    amount=route_index,
+                                    model=requested_model.split("::")[0],
+                                )
                             # SSE 解析缓冲区：网络分块的边界和 SSE 事件的边界不一定对齐，
                             # 一个事件可能被拆进两个 chunk，所以要先拼接，再按完整事件解析
                             parse_buffer = ""
@@ -313,6 +416,15 @@ class GatewayService:
                                 if chunk and not emitted:
                                     emitted = True
                                     event.first_token_ms = round((time.perf_counter() - started) * 1000, 3)
+                                    # 指标：TTFT 直方图（model 维度，FR-002）。首字节时刻就计入，
+                                    # 即使后续流出错也不撤回——TTFT 反映的是首包速度，与最终状态独立
+                                    self._observe(
+                                        "observe_histogram",
+                                        "gateway_ttft_ms",
+                                        event.first_token_ms,
+                                        buckets=TTFT_BUCKETS,
+                                        model=requested_model.split("::")[0],
+                                    )
                                 # errors="ignore"：一个多字节的 UTF-8 字符（如中文）
                                 # 可能被拆在两个 chunk 之间，
                                 # 解码失败的字节直接丢弃而不是抛异常。这只影响检查点和用量的解析，
@@ -358,6 +470,14 @@ class GatewayService:
                                 )
                             last_error = upstream_error
                             self.router.record_failure(target.provider)
+                            # 指标：上游错误按可重试性分类计数（流式读流阶段的错误
+                            # 只有未发出数据时才可重试，retryable 已按此设置）
+                            self._observe(
+                                "inc_counter",
+                                "gateway_upstream_errors_total",
+                                provider=target.provider,
+                                retryable=str(upstream_error.retryable).lower(),
+                            )
                             # 已经向客户端发出过数据：不能再切换路由（客户端已收到部分内容，换模型会接不上），
                             # 只能发一个 SSE 错误事件和结束标记 [DONE]，通知客户端流异常结束
                             if emitted:
@@ -375,6 +495,13 @@ class GatewayService:
                             ):
                                 break
                             event.retries += 1
+                            # 指标：同路由重试计数
+                            self._observe(
+                                "inc_counter",
+                                "gateway_retries_total",
+                                provider=target.provider,
+                                model=requested_model.split("::")[0],
+                            )
                             await self._backoff(attempt)
                         finally:
                             # 无论正常结束、出错还是客户端断开，都关闭上游响应，释放连接回连接池
@@ -410,6 +537,8 @@ class GatewayService:
                     event.status = "success"
                     event.status_code = 200
                 event.latency_ms = round((time.perf_counter() - started) * 1000, 3)
+                # 指标：请求级收尾（计数 + 延迟直方图；TTFT 已在首字节时刻单独计入）
+                self._report_request_metrics(api, event, event.latency_ms)
                 if event.upstream_model:
                     event.cost_usd = self.usage.calculate_cost(
                         event.upstream_model, event.input_tokens, event.output_tokens, event.cached_tokens

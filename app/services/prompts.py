@@ -26,6 +26,7 @@ from jinja2 import StrictUndefined
 from jinja2.sandbox import SandboxedEnvironment
 
 from app.core.errors import GatewayError
+from app.core.migration import run_migrations
 from app.schemas import PromptCreate, PromptRecord
 
 
@@ -43,7 +44,10 @@ class PromptRepository:
         self.env = SandboxedEnvironment(undefined=StrictUndefined, autoescape=False)
 
     # 建表（应用启动时调用，可重复执行）。
-    # prompts 表结构：
+    # 已薄壳化：实际的表结构和索引统一由 app/core/migration.py 的版本化迁移管理
+    # （版本 1 收编了本模块原来的 CREATE TABLE IF NOT EXISTS 语句）。
+    # 保留 initialize 对外签名不变，调用方（lifespan / 测试）无需改动。
+    # prompts 表结构说明（权威定义见 migration.py 的 _upgrade_v1）：
     #   id           模板 ID
     #   version      版本号；(id, version) 组成联合主键，保证同一模板的版本号不重复
     #   name / description / role / content   模板元信息和 Jinja2 正文
@@ -51,24 +55,7 @@ class PromptRepository:
     #   created_at   创建时间，ISO 8601 格式的 UTC 时间字符串
     # 索引 idx_prompts_active(id, is_active)：加速“查某个 id 的激活版本”这个最常用的查询
     async def initialize(self) -> None:
-        async with aiosqlite.connect(self.database_path) as db:
-            await db.execute(
-                """
-                CREATE TABLE IF NOT EXISTS prompts (
-                    id TEXT NOT NULL,
-                    version INTEGER NOT NULL,
-                    name TEXT NOT NULL,
-                    description TEXT,
-                    role TEXT NOT NULL,
-                    content TEXT NOT NULL,
-                    is_active INTEGER NOT NULL DEFAULT 0,
-                    created_at TEXT NOT NULL,
-                    PRIMARY KEY (id, version)
-                )
-                """
-            )
-            await db.execute("CREATE INDEX IF NOT EXISTS idx_prompts_active ON prompts(id, is_active)")
-            await db.commit()
+        await run_migrations(self.database_path)
 
     # 为模板创建一个新版本。
     # 参数 prompt：POST /v1/prompts 的请求体

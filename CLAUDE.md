@@ -36,12 +36,15 @@ uv run pyright
 # Docker
 docker compose up --build
 
+# 抓取指标（Prometheus 文本格式；metrics.auth_required: true 时需带管理 Key）
+curl -s http://localhost:8000/metrics
+
 # 以上命令都有 make 别名：make install / run / test / lint / typecheck / check / docker
 # CI 同款全套门禁一把梭
 make check
 ```
 
-启动后访问 `http://localhost:8000/docs`（OpenAPI）、`/healthz`、`/readyz`。
+启动后访问 `http://localhost:8000/docs`（OpenAPI）、`/healthz`、`/readyz`、`/metrics`。
 
 ## 工程化约定
 
@@ -58,12 +61,15 @@ make check
 `create_app()` 是工厂函数，组件在 lifespan 中按序创建并挂到 `app.state` 上（单例 + 简单依赖注入）：
 
 ```
-GatewayConfig ─┬─► PromptRepository   Prompt 模板存储与渲染（SQLite + Jinja2 沙箱）
-               ├─► UsageRepository    用量/成本/流式检查点（SQLite，与上面共用库文件）
+GatewayConfig ─┬─► run_migrations    schema 版本化迁移（core/migration.py，版本表 + 线性迁移）
+               ├─► PromptRepository   Prompt 模板存储与渲染（SQLite + Jinja2 沙箱）
+               ├─► UsageRepository    用量/成本/流式检查点/聚合统计（SQLite，与上面共用库文件）
                ├─► ModelRouter        别名 → 候选路由排序，维护按供应商的熔断状态
                ├─► UpstreamClient     上游 HTTP 客户端（共享连接池）
                ├─► InMemoryRateLimiter 入口令牌桶限流
-               └─► GatewayService     核心编排（构造函数注入以上全部）
+               ├─► MetricsRegistry    进程内指标聚合（core/metrics.py，/metrics 渲染）
+               ├─► RetentionService   后台数据保留清理（services/retention.py，asyncio 任务）
+               └─► GatewayService     核心编排（构造函数注入以上全部，含可选 metrics）
 ```
 
 `create_app(config, http_client=...)` 的两个可选参数是测试的关键注入点（见下）。注意：模块级 `app = create_app()` 在导入时就会执行 `load_config()`，没有 `gateway.yaml` 时自动回退到 `gateway.example.yaml`。

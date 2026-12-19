@@ -20,6 +20,7 @@
 from __future__ import annotations
 
 import json
+import math
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from typing import Any
@@ -27,6 +28,8 @@ from typing import Any
 import aiosqlite
 
 from app.config import GatewayConfig
+from app.core.errors import GatewayError
+from app.core.migration import run_migrations
 
 
 # 一次请求的用量记录，字段与 usage_events 表的列一一对应（metadata 对应 metadata_json 列）。
@@ -85,61 +88,22 @@ class UsageRepository:
         self.database_path = database_path
         self.config = config
 
-    # 建表和建索引（应用启动时调用，IF NOT EXISTS 保证可以重复执行）。
+    # 建表和建索引（应用启动时调用）。
+    # 已薄壳化：实际的表结构和索引统一由 app/core/migration.py 的版本化迁移管理
+    # （版本 1 收编了本模块原来的 CREATE TABLE IF NOT EXISTS 语句 + 聚合新索引）。
+    # 保留 initialize 对外签名不变，调用方（lifespan / 测试）无需改动。
     # usage_events 表：每次请求一行，共 23 列，含义见上面 UsageEvent 的字段注释。
     #   - SQLite 没有布尔类型，stream 列用 INTEGER 存 0/1
     #   - created_at 存 ISO 8601 格式的 UTC 时间字符串。这种格式按字符串排序就等于按时间排序，
     #     所以 ORDER BY created_at 能得到正确的时间顺序
     #   - 索引 idx_usage_created：加速“按时间倒序取最近 N 条”的查询
     #   - 索引 idx_usage_model：加速“按模型别名统计用量”这类查询
+    #   - 索引 idx_usage_provider_created / idx_usage_caller_created：加速聚合端点
+    #     按供应商 / 调用方分组 + 时间过滤的查询
     # stream_checkpoints 表：每个流式请求一行，保存已生成的文本，可以反复覆盖更新。
     #   status 取值为 streaming（进行中）、success、error、cancelled
     async def initialize(self) -> None:
-        async with aiosqlite.connect(self.database_path) as db:
-            await db.execute(
-                """
-                CREATE TABLE IF NOT EXISTS usage_events (
-                    request_id TEXT PRIMARY KEY,
-                    created_at TEXT NOT NULL,
-                    api_key_hash TEXT NOT NULL,
-                    endpoint TEXT NOT NULL,
-                    requested_model TEXT NOT NULL,
-                    provider TEXT,
-                    upstream_model TEXT,
-                    stream INTEGER NOT NULL,
-                    status TEXT NOT NULL,
-                    status_code INTEGER NOT NULL,
-                    input_tokens INTEGER NOT NULL,
-                    output_tokens INTEGER NOT NULL,
-                    cached_tokens INTEGER NOT NULL,
-                    cost_usd REAL NOT NULL,
-                    latency_ms REAL NOT NULL,
-                    first_token_ms REAL,
-                    retries INTEGER NOT NULL,
-                    fallbacks INTEGER NOT NULL,
-                    error_type TEXT,
-                    error_message TEXT,
-                    prompt_id TEXT,
-                    prompt_version INTEGER,
-                    metadata_json TEXT
-                )
-                """
-            )
-            await db.execute("CREATE INDEX IF NOT EXISTS idx_usage_created ON usage_events(created_at)")
-            await db.execute("CREATE INDEX IF NOT EXISTS idx_usage_model ON usage_events(requested_model)")
-            await db.execute(
-                """
-                CREATE TABLE IF NOT EXISTS stream_checkpoints (
-                    request_id TEXT PRIMARY KEY,
-                    api TEXT NOT NULL,
-                    model TEXT NOT NULL,
-                    status TEXT NOT NULL,
-                    content TEXT NOT NULL,
-                    updated_at TEXT NOT NULL
-                )
-                """
-            )
-            await db.commit()
+        await run_migrations(self.database_path)
 
     # 计算一次请求的成本（美元）。
     # 参数：
@@ -215,19 +179,149 @@ class UsageRepository:
             await db.commit()
 
     # 查询最近的用量记录，供 GET /admin/usage 使用。
-    # 参数 limit：返回条数，最多 1000 条
+    # 参数：
+    #   limit  返回条数，最多 1000 条
+    #   since  可选的起始时间（含）；字符串应为 ISO 8601 格式
+    #   until  可选的截止时间（不含）；左闭右开区间 [since, until)
     # 返回值：字典列表，按创建时间倒序（最新的排在前面）；stream 列是 0/1，metadata_json 是 JSON 字符串
-    async def recent(self, limit: int = 100) -> list[dict[str, Any]]:
+    async def recent(
+        self, limit: int = 100, since: str | None = None, until: str | None = None
+    ) -> list[dict[str, Any]]:
         async with aiosqlite.connect(self.database_path) as db:
             # 让查询结果可以按列名访问，dict(row) 能直接得到 {列名: 值}
             db.row_factory = aiosqlite.Row
+            # 动态拼接 WHERE 子句：created_at 是 ISO 8601 UTC 文本，
+            # 字符串字典序比较等价于时间比较（建表时的设计红利）
+            conditions: list[str] = []
+            params: list[Any] = []
+            if since is not None:
+                conditions.append("created_at >= ?")
+                params.append(since)
+            if until is not None:
+                conditions.append("created_at < ?")
+                params.append(until)
+            where = f"WHERE {' AND '.join(conditions)}" if conditions else ""
             # 接口层已经用 Query(le=1000) 限制过，这里再用 min 兜底一次，防止内部调用传入过大的值
             cursor = await db.execute(
-                "SELECT * FROM usage_events ORDER BY created_at DESC LIMIT ?", (min(limit, 1000),)
+                f"SELECT * FROM usage_events {where} ORDER BY created_at DESC LIMIT ?",
+                (*params, min(limit, 1000)),
             )
             rows = await cursor.fetchall()
         # 在 with 块外面转换：此时连接已关闭，但 fetchall 已经把数据全部取到内存里了
         return [dict(row) for row in rows]
+
+    # 分组聚合统计，供 GET /admin/usage/summary 使用。
+    # 参数：
+    #   group_by 分组维度："model"（requested_model）/ "provider" / "caller"（api_key_hash）
+    #   since    可选起始时间（含）
+    #   until    可选截止时间（不含）
+    # 返回值：{"since", "until", "group_by", "groups": [...]}，groups 按 key 字典序。
+    #   provider 维度额外带 "unattributed_requests"（provider 为 NULL 的行数——
+    #   所有路由都失败的请求记不下供应商）。
+    #   每组含 requests/success/error/cancelled/error_rate/token 汇总/cost 汇总
+    #   和 latency_ms/ttft_ms 的 p50/p95/p99（分位数在进程内按最近秩法计算）。
+    async def summary(
+        self, group_by: str, since: str | None = None, until: str | None = None
+    ) -> dict[str, Any]:
+        # 维度 → 分组列的映射；非法维度在接口层已被枚举校验挡住，这里再防御一次
+        group_column = {"model": "requested_model", "provider": "provider", "caller": "api_key_hash"}.get(
+            group_by
+        )
+        if group_column is None:
+            raise GatewayError(
+                f"Invalid group_by: {group_by!r}",
+                status_code=422,
+                error_type="invalid_request_error",
+                code="invalid_group_by",
+                param="group_by",
+            )
+        conditions: list[str] = []
+        params: list[Any] = []
+        if since is not None:
+            conditions.append("created_at >= ?")
+            params.append(since)
+        if until is not None:
+            conditions.append("created_at < ?")
+            params.append(until)
+        where = f"WHERE {' AND '.join(conditions)}" if conditions else ""
+        async with aiosqlite.connect(self.database_path) as db:
+            db.row_factory = aiosqlite.Row
+            # 第一段 SQL：计数与求和全部交给 SQLite（GROUP BY + 聚合函数）
+            cursor = await db.execute(
+                f"""
+                SELECT {group_column} AS group_key,
+                       COUNT(*) AS requests,
+                       SUM(CASE WHEN status = 'success' THEN 1 ELSE 0 END) AS success,
+                       SUM(CASE WHEN status = 'error' THEN 1 ELSE 0 END) AS error,
+                       SUM(CASE WHEN status = 'cancelled' THEN 1 ELSE 0 END) AS cancelled,
+                       SUM(input_tokens) AS input_tokens,
+                       SUM(output_tokens) AS output_tokens,
+                       SUM(cached_tokens) AS cached_tokens,
+                       SUM(cost_usd) AS cost_usd
+                FROM usage_events
+                {where}
+                GROUP BY {group_column}
+                ORDER BY group_key
+                """,
+                params,
+            )
+            aggregate_rows = await cursor.fetchall()
+            # 第二段 SQL：拉取分位数所需的原始值（延迟 + TTFT）。
+            # provider 为 NULL 的行在 GROUP BY 时会自成一组（SQLite 把 NULL 分到同一组），
+            # 计数后从结果中剔除、汇入 unattributed_requests
+            cursor = await db.execute(
+                f"""
+                SELECT {group_column} AS group_key, latency_ms, first_token_ms
+                FROM usage_events {where}
+                """,
+                params,
+            )
+            raw_rows = await cursor.fetchall()
+        # 进程内按组收集延迟/TTFT 样本（字典序输出已由 SQL ORDER BY 保证）
+        latency_samples: dict[Any, list[float]] = {}
+        ttft_samples: dict[Any, list[float]] = {}
+        for row in raw_rows:
+            if row["group_key"] is None:
+                continue
+            if row["latency_ms"] is not None:
+                latency_samples.setdefault(row["group_key"], []).append(row["latency_ms"])
+            # first_token_ms 只有流式请求非 NULL；ttft 只统计有值的样本
+            if row["first_token_ms"] is not None:
+                ttft_samples.setdefault(row["group_key"], []).append(row["first_token_ms"])
+        groups: list[dict[str, Any]] = []
+        unattributed = 0
+        for row in aggregate_rows:
+            if row["group_key"] is None:
+                # 只有 provider 维度会出现（provider 列可空；其他两个分组列 NOT NULL）
+                unattributed = row["requests"]
+                continue
+            requests = row["requests"]
+            groups.append(
+                {
+                    "key": row["group_key"],
+                    "requests": requests,
+                    "success": row["success"],
+                    "error": row["error"],
+                    "cancelled": row["cancelled"],
+                    "error_rate": row["error"] / requests,
+                    "input_tokens": row["input_tokens"],
+                    "output_tokens": row["output_tokens"],
+                    "cached_tokens": row["cached_tokens"],
+                    # round 消掉浮点求和的尾差，与账本写入精度（10 位）对齐
+                    "cost_usd": round(row["cost_usd"], 10),
+                    "latency_ms": _percentiles(latency_samples.get(row["group_key"], [])),
+                    "ttft_ms": _percentiles(ttft_samples.get(row["group_key"], [])),
+                }
+            )
+        result: dict[str, Any] = {
+            "since": since,
+            "until": until,
+            "group_by": group_by,
+            "groups": groups,
+        }
+        if group_by == "provider":
+            result["unattributed_requests"] = unattributed
+        return result
 
     # 保存（新建或覆盖）一个流式检查点。
     # 参数：
@@ -277,6 +371,58 @@ class UsageRepository:
             )
             row = await cursor.fetchone()
         return dict(row) if row else None
+
+
+# 最近秩法（nearest-rank）计算分位数。
+# 参数：
+#   samples  样本列表（任意顺序，函数内会排序）
+#   percents 要计算的百分位，默认 p50/p95/p99
+# 返回值：{p50: 值, p95: 值, p99: 值}；样本为空时返回 None（对应“该组无此指标”）
+# 算法：排序后取第 ceil(k/100 × n) 个（1-based），即 sorted[ceil(k/100×n) - 1]。
+# 这是统计学的标准最近秩定义；样本少时 p95 可能与最大值重合，属预期行为
+def _percentiles(samples: list[float], percents: tuple[int, ...] = (50, 95, 99)) -> dict[str, float] | None:
+    if not samples:
+        return None
+    ordered = sorted(samples)
+    n = len(ordered)
+    result: dict[str, float] = {}
+    for percent in percents:
+        # ceil(0.5×4)=2 → 第 2 个（下标 1）；max/min 边界保护 n=1 时 ceil(0.5)=1
+        rank = max(1, math.ceil(percent / 100 * n))
+        result[f"p{percent}"] = ordered[rank - 1]
+    return result
+
+
+# 解析接口传入的时间参数并归一化成与存储一致的格式。
+# 参数 value：ISO 8601 字符串，如 "2026-12-13T00:00:00Z" 或 "...+00:00"
+# 返回值：归一化后的字符串（带 +00:00 时区后缀的 UTC isoformat）
+# 可能抛出：GatewayError 422 invalid_time_range——格式不是合法 ISO 8601
+# 说明：datetime.fromisoformat 在 Python 3.10 不认识 "Z" 后缀（3.11 才支持），
+# 这里手动替换成 "+00:00"；无时区信息的输入按 UTC 解释
+def parse_time_param(value: str, *, param_name: str) -> str:
+    normalized = value.strip()
+    if normalized.endswith("Z"):
+        normalized = normalized[:-1] + "+00:00"
+    # 兼容未做 URL 编码的时区偏移：isoformat 产出的 "+00:00" 在 query 参数里
+    # 会被服务端按 application/x-www-form-urlencoded 规则把 "+" 解析成空格
+    # （curl 手拼 URL 时很常见）。把"日期时间 空格 ±HH:MM"形态的空格还原成 +
+    if " " in normalized[10:]:
+        normalized = normalized[:10] + normalized[10:].replace(" ", "+", 1)
+    try:
+        parsed = datetime.fromisoformat(normalized)
+    except ValueError as exc:
+        raise GatewayError(
+            f"Invalid {param_name} time format: {value!r} (expected ISO 8601)",
+            status_code=422,
+            error_type="invalid_request_error",
+            code="invalid_time_range",
+            param=param_name,
+        ) from exc
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    # astimezone(utc) 统一转 UTC，再 isoformat() 得到与 record() 写入
+    # created_at 完全同构的字符串（字典序 = 时间序）
+    return parsed.astimezone(timezone.utc).isoformat()
 
 
 # 从上游响应中提取 Token 用量，同时兼容两种 API 的字段名。

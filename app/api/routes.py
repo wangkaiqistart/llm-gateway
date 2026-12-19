@@ -19,9 +19,10 @@ import time
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Query, Request
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import JSONResponse, PlainTextResponse, StreamingResponse
 
 from app.core.errors import GatewayError
+from app.core.metrics import render_prometheus
 from app.core.security import authenticate, authenticate_admin
 from app.schemas import (
     ChatCompletionRequest,
@@ -47,6 +48,9 @@ router = APIRouter()
 # 可能抛出：GatewayError 401（鉴权失败）或 429（超出限流）
 # 先鉴权后限流的原因：限流需要知道“是谁”，而且未通过鉴权的请求不应该消耗合法用户的令牌。
 async def limited_identity(request: Request, identity: Annotated[str, Depends(authenticate)]) -> str:
+    # 把身份指纹挂到 request.state，供访问日志中间件在响应阶段读取
+    #（中间件无法直接拿到依赖的返回值，state 是唯一的传递通道）
+    request.state.identity = identity
     await request.app.state.rate_limiter.check(identity)
     return identity
 
@@ -65,6 +69,8 @@ AdminIdentity = Annotated[str, Depends(authenticate_admin)]
 # 响应头 X-Request-ID：网关请求 ID，可以用来查用量记录或流式检查点
 @router.post("/v1/chat/completions")
 async def chat_completions(payload: ChatCompletionRequest, request: Request, identity: Identity):
+    # 把模型别名挂到 request.state，供访问日志中间件读取（即使后续路由失败也有值）
+    request.state.model = payload.model
     # exclude_none=True：去掉值为 None 的字段，避免把客户端没填的参数以 null 形式发给上游
     # （有些供应商收到 "temperature": null 会报错）
     body, prompt_meta = await request.app.state.gateway.prepare_body(
@@ -90,7 +96,10 @@ async def chat_completions(payload: ChatCompletionRequest, request: Request, ide
             },
         )
     # 非流式：等上游返回完整结果（包括可能的重试、故障转移和结构化输出修复）后一次性返回
-    result, request_id = await request.app.state.gateway.call_json("chat", body, identity, prompt_meta)
+    # client_request 传给网关服务，让它把 request_id 回写到 request.state（访问日志用）
+    result, request_id = await request.app.state.gateway.call_json(
+        "chat", body, identity, prompt_meta, client_request=request
+    )
     return JSONResponse(result, headers={"X-Request-ID": request_id})
 
 
@@ -99,6 +108,7 @@ async def chat_completions(payload: ChatCompletionRequest, request: Request, ide
 # Prompt 模板注入 instructions 字段，上游路径也是 /v1/responses。
 @router.post("/v1/responses")
 async def responses(payload: ResponsesRequest, request: Request, identity: Identity):
+    request.state.model = payload.model
     body, prompt_meta = await request.app.state.gateway.prepare_body(
         "responses", payload.model_dump(exclude_none=True), payload.gateway_prompt
     )
@@ -115,7 +125,9 @@ async def responses(payload: ResponsesRequest, request: Request, identity: Ident
                 "X-Accel-Buffering": "no",
             },
         )
-    result, request_id = await request.app.state.gateway.call_json("responses", body, identity, prompt_meta)
+    result, request_id = await request.app.state.gateway.call_json(
+        "responses", body, identity, prompt_meta, client_request=request
+    )
     return JSONResponse(result, headers={"X-Request-ID": request_id})
 
 
@@ -186,12 +198,56 @@ async def render_prompt(
 
 
 # 管理接口：查询最近的用量记录（Token、成本、延迟、重试等）。
-# 查询参数 limit 默认 100，范围 1~1000，超出范围 FastAPI 会直接返回 422。
-# 注意：管理接口和业务接口使用同一套 API Key，任何合法调用方都能看到全部用量；
-# 生产环境应考虑为管理接口单独做权限控制。
+# 查询参数：
+#   limit  返回条数，默认 100，范围 1~1000，超出范围 FastAPI 会直接返回 422
+#   since  可选起始时间（含），ISO 8601 格式
+#   until  可选截止时间（不含），左闭右开区间
 @router.get("/admin/usage")
-async def usage(request: Request, _: AdminIdentity, limit: int = Query(default=100, ge=1, le=1000)):
-    return {"data": await request.app.state.usage.recent(limit)}
+async def usage(
+    request: Request,
+    _: AdminIdentity,
+    limit: int = Query(default=100, ge=1, le=1000),
+    since: str | None = Query(default=None),
+    until: str | None = Query(default=None),
+):
+    since_norm, until_norm = _validated_time_range(since, until)
+    return {"data": await request.app.state.usage.recent(limit, since_norm, until_norm)}
+
+
+# 管理接口：用量分组聚合统计（请求数、错误率、Token、成本、延迟/TTFT 分位数）。
+# group_by 必填：model（模型别名）/ provider（供应商）/ caller（调用方指纹）。
+# provider 维度额外返回 unattributed_requests（所有路由都失败、记不下供应商的请求数）。
+# 响应形状见 specs/001 data-model.md §2.3（UsageSummary）
+@router.get("/admin/usage/summary")
+async def usage_summary(
+    request: Request,
+    _: AdminIdentity,
+    group_by: str = Query(pattern="^(model|provider|caller)$"),
+    since: str | None = Query(default=None),
+    until: str | None = Query(default=None),
+):
+    since_norm, until_norm = _validated_time_range(since, until)
+    return await request.app.state.usage.summary(group_by, since_norm, until_norm)
+
+
+# 时间参数的统一校验入口：解析 + 归一化 + since<=until 检查。
+# 返回值：(归一化后的 since, 归一化后的 until)；非法格式或空区间抛 422
+def _validated_time_range(since: str | None, until: str | None) -> tuple[str | None, str | None]:
+    from app.services.usage import parse_time_param
+
+    since_norm = parse_time_param(since, param_name="since") if since else None
+    until_norm = parse_time_param(until, param_name="until") if until else None
+    # since > until 是配置错误而不是空结果：提前拒绝，避免调用方误以为没数据
+    if since_norm and until_norm and since_norm > until_norm:
+        from app.core.errors import GatewayError as _GatewayError
+
+        raise _GatewayError(
+            "since must not be later than until",
+            status_code=422,
+            error_type="invalid_request_error",
+            code="invalid_time_range",
+        )
+    return since_norm, until_norm
 
 
 # 管理接口：查看路由配置和各供应商的熔断状态，方便排查“请求为什么没打到某个供应商”。
@@ -204,6 +260,37 @@ async def route_status(request: Request, _: AdminIdentity):
         },
         "circuits": request.app.state.model_router.status(),
     }
+
+
+# 指标端点：输出 Prometheus 文本格式，供监控系统抓取（FR-001~007）。
+# 配置在函数内部检查（新版 FastAPI 的 include_router 把子路由器打包成
+# _IncludedRouter，无法在 app.router.routes 层面按 path 条件摘除）：
+#   - metrics.enabled=false → 404，等于功能下线
+#   - metrics.auth_required=true → 要求管理密钥（生产环境启动校验强制开启）；
+#     手动调用鉴权依赖而不是声明 AdminIdentity 参数，两种模式共用一个函数
+# 响应体由 render_prometheus 生成：指标计数来自进程内注册表，
+# 熔断 gauge 直接从路由器状态拉取（research.md R-3）。
+@router.get("/metrics")
+async def metrics(request: Request) -> PlainTextResponse:
+    config = request.app.state.config.metrics
+    if not config.enabled:
+        raise GatewayError(
+            "Metrics endpoint is disabled",
+            status_code=404,
+            error_type="invalid_request_error",
+            code="metrics_disabled",
+        )
+    if config.auth_required:
+        # 复用管理密钥鉴权（宪法安全要求：调用方 Key 与管理 Key 分离）
+        await authenticate_admin(
+            request,
+            authorization=request.headers.get("authorization"),
+            x_api_key=request.headers.get("x-api-key"),
+        )
+    return PlainTextResponse(
+        render_prometheus(request.app.state.metrics, request.app.state.model_router.status()),
+        media_type="text/plain; version=0.0.4; charset=utf-8",
+    )
 
 
 # 查询流式检查点：客户端在流式输出中途断开后，可以用响应头里的 X-Request-ID 找回已生成的内容。

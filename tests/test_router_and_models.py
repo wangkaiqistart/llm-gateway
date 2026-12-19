@@ -396,12 +396,23 @@ def test_production_config_requires_keys_and_rate_limit(tmp_path: Path):
                 rate_limit={"enabled": False, "requests_per_minute": 60, "burst": 10},
             )
         )
-    # 全部满足 → 校验通过
+    # 限流开启但指标端点未鉴权（metrics.enabled 默认 true、auth_required 默认 false）
+    # → 第四条底线触发：指标含业务敏感信息，生产必须鉴权
+    with pytest.raises(ValueError, match="metrics.auth_required"):
+        GatewayConfig.model_validate(
+            base(
+                api_keys=["client-key"],
+                admin_api_keys=["admin-key"],
+                rate_limit={"enabled": True, "requests_per_minute": 60, "burst": 10},
+            )
+        )
+    # 全部满足（含指标鉴权）→ 校验通过
     config = GatewayConfig.model_validate(
         base(
             api_keys=["client-key"],
             admin_api_keys=["admin-key"],
             rate_limit={"enabled": True, "requests_per_minute": 60, "burst": 10},
+            metrics={"enabled": True, "auth_required": True},
         )
     )
     assert config.environment == "production"

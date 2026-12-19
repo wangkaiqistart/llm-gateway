@@ -17,6 +17,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -29,10 +30,13 @@ from fastapi.responses import JSONResponse
 from app import __version__
 from app.api.routes import router
 from app.config import GatewayConfig, load_config
+from app.core.access_log import AccessLogMiddleware
 from app.core.errors import GatewayError, gateway_error_handler
+from app.core.metrics import MetricsRegistry
 from app.core.rate_limit import InMemoryRateLimiter
 from app.services.gateway import GatewayService
 from app.services.prompts import PromptRepository
+from app.services.retention import RetentionService
 from app.services.router import ModelRouter
 from app.services.upstream import UpstreamClient
 from app.services.usage import UsageRepository
@@ -72,6 +76,10 @@ def create_app(
         await usage.initialize()
         model_router = ModelRouter(gateway_config)
         upstream = UpstreamClient(gateway_config, http_client)
+        # 后台数据保留清理任务：周期删除过期用量记录与流式检查点（FR-018）
+        retention_task = asyncio.create_task(
+            RetentionService(str(database_path), gateway_config).run()
+        )
 
         # 把组件挂到 app.state 上，路由函数和依赖通过 request.app.state.xxx 取用。
         # 这是一种简单的依赖注入方式：整个应用共享同一份实例（单例）
@@ -81,9 +89,17 @@ def create_app(
         app.state.model_router = model_router
         app.state.upstream = upstream
         app.state.rate_limiter = InMemoryRateLimiter(gateway_config.rate_limit)
-        app.state.gateway = GatewayService(gateway_config, model_router, upstream, prompts, usage)
+        # 指标注册表：进程内聚合，与限流/熔断同级的轻量组件（宪法原则 V）
+        app.state.metrics = MetricsRegistry()
+        app.state.gateway = GatewayService(
+            gateway_config, model_router, upstream, prompts, usage, metrics=app.state.metrics
+        )
         # 服务运行期间停在这里
         yield
+        # 关闭顺序：先取消后台任务（清理任务可能正在删行，等它退出再关连接池），
+        # gather + return_exceptions=True 吞掉取消引发的 CancelledError，实现优雅退出
+        retention_task.cancel()
+        await asyncio.gather(retention_task, return_exceptions=True)
         # 服务关闭时释放上游 HTTP 连接池
         await upstream.close()
 
@@ -97,6 +113,10 @@ def create_app(
     # 类型忽略说明：Starlette 的 ExceptionHandler 联合类型要求处理函数同时兼容
     # Request / WebSocket 两种入口，网关只服务 HTTP，按 HTTP 形态实现即可
     app.add_exception_handler(GatewayError, gateway_error_handler)  # type: ignore[arg-type]
+
+    # 访问日志中间件：每个业务请求一行结构化日志（宪法原则 V：
+    # 只记指纹不记明文 Key；噪音路径排除见 app/core/access_log.py）
+    app.add_middleware(AccessLogMiddleware)
 
     # 请求体校验失败时（Pydantic 校验不通过，例如缺少 model 字段），FastAPI 默认返回
     # {"detail": [...]} 格式。这里改写成 OpenAI 风格的错误对象，让客户端 SDK 能统一解析；
@@ -116,7 +136,9 @@ def create_app(
             status_code=422,
         )
 
-    # 挂载 app/api/routes.py 中定义的全部接口
+    # 挂载 app/api/routes.py 中定义的全部接口。
+    # /metrics 的 enabled / auth_required 开关在路由函数内部检查
+    # （新版 FastAPI 的 include_router 打包 _IncludedRouter，路由表层面无法条件摘除）
     app.include_router(router)
     return app
 
