@@ -125,9 +125,33 @@ async def responses(payload: ResponsesRequest, request: Request, identity: Ident
 @router.get("/v1/models", response_model=ModelList)
 async def models(request: Request, _: Identity) -> ModelList:
     now = int(time.time())
-    return ModelList(
-        data=[ModelObject(id=name, created=now) for name in sorted(request.app.state.config.models)]
-    )
+    data: list[ModelObject] = []
+    for alias, route_config in sorted(request.app.state.config.models.items()):
+        data.append(ModelObject(
+            id=alias,
+            created=now,
+            gateway_alias=alias,
+            api=sorted(
+                {
+                    api
+                    for route in route_config.routes
+                    for api in ([route.api] if route.api != "both" else ["chat", "responses"])
+                }
+            ),
+            selectable=True,
+        ))
+        for route in route_config.routes:
+            data.append(ModelObject(
+                id=f"{alias}::{route.provider}::{route.model}",
+                created=now,
+                owned_by=route.provider,
+                gateway_alias=alias,
+                provider=route.provider,
+                upstream_model=route.model,
+                api=[route.api] if route.api != "both" else ["chat", "responses"],
+                selectable=True,
+            ))
+    return ModelList(data=data)
 
 
 # 创建 Prompt 模板的新版本，返回 201 Created。

@@ -54,6 +54,11 @@ class ModelRouter:
     #   GatewayError 503 no_healthy_route   所有路由都被过滤掉（已禁用 / 不支持该 API / 熔断中）
     def candidates(self, model: str, api: str) -> list[RouteTarget]:
         route_config = self.config.models.get(model)
+        selected_provider: str | None = None
+        selected_upstream: str | None = None
+        if route_config is None and model.count("::") == 2:
+            alias, selected_provider, selected_upstream = model.split("::", 2)
+            route_config = self.config.models.get(alias)
         if route_config is None:
             raise GatewayError(
                 f"Unknown model alias: {model}",
@@ -72,6 +77,8 @@ class ModelRouter:
             if self.config.providers[route.provider].enabled
             and route.api in (api, "both")
             and self._is_available(route.provider)
+            and (selected_provider is None or route.provider == selected_provider)
+            and (selected_upstream is None or route.model == selected_upstream)
         ]
         if not available:
             raise GatewayError(

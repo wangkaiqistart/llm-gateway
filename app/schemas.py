@@ -133,6 +133,11 @@ class ModelObject(BaseModel):
     # Unix 时间戳（秒）
     created: int
     owned_by: str = "llm-gateway"
+    gateway_alias: str | None = None
+    provider: str | None = None
+    upstream_model: str | None = None
+    api: list[str] = Field(default_factory=list)
+    selectable: bool = True
 
 
 # GET /v1/models 的响应体，OpenAI 列表格式：{"object": "list", "data": [...]}

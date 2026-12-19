@@ -16,3 +16,11 @@ __pycache__/
 .pytest_cache/
 .ruff_cache/
 .coverage
+
+# 本地工具、IDE 与临时产物
+.DS_Store
+.agents/
+.idea/
+.jbeval/
+output/
+tmp/
