@@ -142,6 +142,17 @@ class GatewayService:
         body.pop("gateway_prompt", None)
         if prompt_ref is None:
             return body, (None, None)
+        # 归档拦截（specs/003 FR-003）：引用已归档模板按“不存在”处理，
+        # 但 message 明确提及 archived 与模板 ID——防止“幽灵模板”静默生效，
+        # 也让排障方一眼看出是归档而非拼写错误（SC-007）。
+        existing = await self.prompts.get(prompt_ref.id, prompt_ref.version)
+        if existing.archived:
+            raise GatewayError(
+                f"Prompt {prompt_ref.id!r} is archived (archived templates are rejected)",
+                status_code=404,
+                error_type="invalid_request_error",
+                code="prompt_not_found",
+            )
         prompt, rendered = await self.prompts.render(prompt_ref.id, prompt_ref.variables, prompt_ref.version)
         if api == "chat":
             # Chat API：渲染结果作为一条消息，角色用模板配置的 role（system 或 developer）

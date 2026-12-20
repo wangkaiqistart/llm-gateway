@@ -114,10 +114,21 @@ async def _upgrade_v1(db: aiosqlite.Connection) -> None:
     await db.commit()
 
 
+# 版本 2：prompts 表新增模板级归档标记（specs/003 R-1）。
+# 归档 = 软删除：列表隐藏、按 ID 可查、建版本拒绝、注入按不存在处理；
+# 不删行，保留 usage_events 的 prompt_id/prompt_version 关联（审计链不断）。
+# SQLite 的 ADD COLUMN 带常量默认值对存量行回填默认值（0=未归档），
+# 零数据变更——存量库（v1）推进到 v2 后行为与升级前完全一致。
+async def _upgrade_v2(db: aiosqlite.Connection) -> None:
+    await db.execute("ALTER TABLE prompts ADD COLUMN archived INTEGER NOT NULL DEFAULT 0")
+    await db.commit()
+
+
 # 迁移列表：新增结构变更时在末尾追加（version = 前一个 + 1），
 # 已发布的迁移永不修改（改了会让存量库的版本语义失真）
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(version=1, description="初始表结构收编 + 聚合索引", upgrade=_upgrade_v1),
+    Migration(version=2, description="prompts 表新增模板级归档标记", upgrade=_upgrade_v2),
 )
 
 # 代码当前支持的最新版本（列表最后一个的 version）

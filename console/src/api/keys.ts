@@ -18,3 +18,10 @@ export const usageSummaryKey = (
 
 /** 路由与熔断状态（GET /admin/routes） */
 export const routesStatusKey = ['routes', 'status'] as const
+
+/** Prompt 模板列表（GET /v1/prompts；激活/新建/归档成功后整体失效，R-12） */
+export const promptsKey = ['prompts'] as const
+
+/** 渲染预览（独立 key——不在 prompts 失效范围，避免预览抖动） */
+export const promptPreviewKey = (id: string, version: number | undefined, vars: string) =>
+  ['prompts', 'preview', id, version ?? null, vars] as const

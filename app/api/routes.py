@@ -23,7 +23,7 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, Cookie, Depends, Query, Request
 from fastapi.responses import JSONResponse, PlainTextResponse, Response, StreamingResponse
-from pydantic import BaseModel, SecretStr
+from pydantic import BaseModel, Field, SecretStr
 
 from app.core.errors import GatewayError
 from app.core.metrics import render_prometheus
@@ -201,6 +201,27 @@ async def render_prompt(
 ) -> dict[str, Any]:
     prompt, content = await request.app.state.prompts.render(prompt_id, payload.variables, payload.version)
     return {"id": prompt.id, "version": prompt.version, "role": prompt.role, "content": content}
+
+
+# 激活指定历史版本（specs/003 FR-001）。幂等：重复激活同一版本状态不变。
+# 契约：specs/003 contracts/prompt-management-api.md 端点 1
+class PromptActivateRequest(BaseModel):
+    version: int = Field(ge=1)
+
+
+@router.post("/v1/prompts/{prompt_id}/activate", response_model=PromptRecord)
+async def activate_prompt(
+    prompt_id: str, payload: PromptActivateRequest, request: Request, _: Identity
+) -> PromptRecord:
+    return await request.app.state.prompts.activate(prompt_id, payload.version)
+
+
+# 归档模板（软删除，specs/003 FR-002）：列表隐藏、按 ID 可查、建版本拒绝、
+# 注入按不存在处理。幂等；不可逆（恢复 = 新建同内容模板）
+@router.delete("/v1/prompts/{prompt_id}", status_code=204)
+async def archive_prompt(prompt_id: str, request: Request, _: Identity) -> Response:
+    await request.app.state.prompts.archive(prompt_id)
+    return Response(status_code=204)
 
 
 # 管理接口：查询最近的用量记录（Token、成本、延迟、重试等）。

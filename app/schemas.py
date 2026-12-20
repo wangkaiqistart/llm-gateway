@@ -123,6 +123,9 @@ class PromptRecord(BaseModel):
     is_active: bool
     # 创建时间（ISO 8601 格式的 UTC 时间字符串）
     created_at: str
+    # 模板级归档标记（specs/003）：list 恒为 false（后端已过滤），
+    # get 按 ID 查询归档模板时为 true。旧客户端忽略该字段无害
+    archived: bool = False
 
 
 # GET /v1/models 列表中的单个模型，字段与 OpenAI 的 Model 对象保持一致

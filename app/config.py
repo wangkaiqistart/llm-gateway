@@ -143,10 +143,13 @@ class RetentionConfig(BaseModel):
 
 
 # 管理控制台配置（console）。会话存储实现见 app/core/session.py，
-# 登录端点见 app/api/routes.py 的 /admin/session 三端点。
-# 本期只承载会话相关两个字段；SPA 静态托管（enabled 开关）属 M4 预留位，不提前实现（宪法 VII）。
+# 登录端点见 app/api/routes.py 的 /admin/session 三端点，
+# SPA 静态托管见 app/api/spa.py（/console 前缀 + 深链接回退）。
 class ConsoleConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
+    # SPA 静态托管开关：false 时不注册 /console 挂载路由（404）；
+    # true 但构建产物缺失时降级为 404 + 启动告警，不影响网关 API（FR-013）
+    enabled: bool = True
     # 管理会话有效期秒数；下限 60 秒防止误配成“登录即过期”。
     # 会话存在进程内存（重启即全员登出，重新登录即可——单副本边界，与限流/熔断同约定）
     session_ttl_seconds: int = Field(default=86400, ge=60)

@@ -61,6 +61,7 @@ class PromptRepository:
     # 参数 prompt：POST /v1/prompts 的请求体
     # 返回值：新版本的完整记录
     # 注意：这里不校验模板语法，语法错误要到 render() 渲染时才会暴露
+    # 归档模板冻结：archived=1 时拒绝创建新版本（specs/003 FR-003）
     async def create_version(self, prompt: PromptCreate) -> PromptRecord:
         now = datetime.now(timezone.utc).isoformat()
         async with aiosqlite.connect(self.database_path) as db:
@@ -69,6 +70,18 @@ class PromptRepository:
             # 读到同一个最大版本号，算出相同的新版本号，第二个插入就会违反主键约束而失败。
             # 拿到写锁后，其他写入者必须等这个事务提交，版本号分配因此是串行的。
             await db.execute("BEGIN IMMEDIATE")
+            # 归档检查：模板已归档 → 422（明确错误码，前端据此禁用入口）
+            cursor = await db.execute(
+                "SELECT archived FROM prompts WHERE id = ? LIMIT 1", (prompt.id,)
+            )
+            row = await cursor.fetchone()
+            if row is not None and row[0]:
+                raise GatewayError(
+                    f"Prompt {prompt.id!r} is archived and frozen",
+                    status_code=422,
+                    error_type="invalid_request_error",
+                    code="prompt_archived",
+                )
             # 新版本号 = 当前最大版本号 + 1；该 id 还没有任何版本时 MAX 返回 NULL，
             # COALESCE 把 NULL 换成 0，所以第一个版本号是 1
             cursor = await db.execute(
@@ -82,9 +95,12 @@ class PromptRepository:
             # 新版本要激活时，先把该 id 下所有版本设为非激活，保证只有一个激活版本
             if prompt.activate:
                 await db.execute("UPDATE prompts SET is_active = 0 WHERE id = ?", (prompt.id,))
-            # 用 ? 占位符做参数化查询：值由驱动安全地传入，不会被当成 SQL 语句执行，可防止 SQL 注入
+            # 用 ? 占位符做参数化查询：值由驱动安全地传入，不会被当成 SQL 语句执行，可防止 SQL 注入。
+            # v2 起表有 9 列（新增 archived），显式列名插入——不依赖列序
             await db.execute(
-                "INSERT INTO prompts VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                "INSERT INTO prompts "
+                "(id, version, name, description, role, content, is_active, created_at, archived) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0)",
                 (
                     prompt.id,
                     version,
@@ -107,7 +123,70 @@ class PromptRepository:
             content=prompt.content,
             is_active=prompt.activate,
             created_at=now,
+            # 新建版本意味着模板未归档（归档的进不了这里）
+            archived=False,
         )
+
+    # 激活指定历史版本（specs/003 FR-001）。
+    # 幂等：重复激活同一版本，第二条 UPDATE 命中同一行，状态不变返回 200。
+    # 事务内双语句与 create_version 的激活模式一致（R-3）
+    async def activate(self, prompt_id: str, version: int) -> PromptRecord:
+        async with aiosqlite.connect(self.database_path) as db:
+            await db.execute("BEGIN IMMEDIATE")
+            # 归档模板冻结（激活也拒绝——契约行为矩阵最后一行）
+            cursor = await db.execute(
+                "SELECT archived FROM prompts WHERE id = ? LIMIT 1", (prompt_id,)
+            )
+            row = await cursor.fetchone()
+            if row is None:
+                raise GatewayError(
+                    f"Prompt {prompt_id!r} was not found",
+                    status_code=404,
+                    error_type="invalid_request_error",
+                    code="prompt_not_found",
+                )
+            if row[0]:
+                raise GatewayError(
+                    f"Prompt {prompt_id!r} is archived and frozen",
+                    status_code=422,
+                    error_type="invalid_request_error",
+                    code="prompt_archived",
+                )
+            # 双语句同事务：先清全部激活，再置目标版本
+            await db.execute("UPDATE prompts SET is_active = 0 WHERE id = ?", (prompt_id,))
+            cursor = await db.execute(
+                "UPDATE prompts SET is_active = 1 WHERE id = ? AND version = ?",
+                (prompt_id, version),
+            )
+            if cursor.rowcount == 0:
+                # 事务内的 404：rollback 释放写锁再抛
+                await db.rollback()
+                raise GatewayError(
+                    f"Prompt {prompt_id!r} version {version} was not found",
+                    status_code=404,
+                    error_type="invalid_request_error",
+                    code="prompt_not_found",
+                )
+            await db.commit()
+        # 复用 get 取完整记录（同事务外读，SQLite 读已提交语义足够）
+        return await self.get(prompt_id, version)
+
+    # 归档模板（软删除，specs/003 FR-002）。
+    # 幂等：重复归档无变化；不可逆——恢复手段是新建同内容模板（spec Assumptions）。
+    # 不删任何版本行：usage_events 的 prompt_id/prompt_version 关联完整保留
+    async def archive(self, prompt_id: str) -> None:
+        async with aiosqlite.connect(self.database_path) as db:
+            cursor = await db.execute(
+                "UPDATE prompts SET archived = 1 WHERE id = ?", (prompt_id,)
+            )
+            if cursor.rowcount == 0:
+                raise GatewayError(
+                    f"Prompt {prompt_id!r} was not found",
+                    status_code=404,
+                    error_type="invalid_request_error",
+                    code="prompt_not_found",
+                )
+            await db.commit()
 
     # 查询模板的某个版本。
     # 参数：
@@ -117,7 +196,7 @@ class PromptRepository:
     # 可能抛出：GatewayError（404，prompt_not_found），模板或指定版本不存在，或该模板没有激活版本
     async def get(self, prompt_id: str, version: int | None = None) -> PromptRecord:
         query = (
-            "SELECT id, version, name, description, role, content, is_active, created_at "
+            "SELECT id, version, name, description, role, content, is_active, archived, created_at "
             "FROM prompts WHERE id = ?"
         )
         params: tuple[Any, ...] = (prompt_id,)
@@ -143,13 +222,14 @@ class PromptRepository:
         # 列名与 PromptRecord 的字段名一一对应，可以直接解包构造
         return PromptRecord(**dict(row))
 
-    # 列出所有模板的所有版本：按 id 升序，同一 id 内按版本号降序（最新版本排在前面）
+    # 列出所有模板的所有版本：按 id 升序，同一 id 内按版本号降序（最新版本排在前面）。
+    # 归档模板不出现（FR-002 默认视图过滤；按 ID 的 get 仍可查历史）
     async def list(self) -> list[PromptRecord]:
         async with aiosqlite.connect(self.database_path) as db:
             db.row_factory = aiosqlite.Row
             cursor = await db.execute(
-                "SELECT id, version, name, description, role, content, is_active, created_at "
-                "FROM prompts ORDER BY id, version DESC"
+                "SELECT id, version, name, description, role, content, is_active, archived, created_at "
+                "FROM prompts WHERE archived = 0 ORDER BY id, version DESC"
             )
             rows = await cursor.fetchall()
         return [PromptRecord(**dict(row)) for row in rows]
