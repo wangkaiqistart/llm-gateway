@@ -23,5 +23,5 @@ export const menu: MenuEntry[] = [
   { path: '/keys', label: 'API 密钥', icon: 'key-round' },
   { path: '/playground', label: '在线调试', icon: 'square-terminal', group: '开发工具' },
   { path: '/compare', label: '模型对比', icon: 'git-compare-arrows' },
-  { path: '/settings', label: '系统设置', icon: 'settings' },
+  // 系统设置入口在侧栏底部（贴用户信息区），不重复出现在菜单列表
 ]
