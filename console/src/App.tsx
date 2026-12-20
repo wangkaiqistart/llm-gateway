@@ -22,6 +22,14 @@ import { OverviewPage } from './features/dashboard/OverviewPage'
 import { LogsPage } from './features/logs/LogsPage'
 import { UsagePage } from './features/usage/UsagePage'
 import { PlaceholderPage, placeholderDepends } from './features/placeholder/PlaceholderPage'
+import { PromptsPage } from './features/prompts/PromptsPage'
+import { RoutesPage } from './features/routes/RoutesPage'
+import { PlaygroundPage } from './features/playground/PlaygroundPage'
+import { ComparePage } from './features/compare/ComparePage'
+import { ProvidersPage } from './features/providers/ProvidersPage'
+import { ModelsPage } from './features/models/ModelsPage'
+import { useQuery } from '@tanstack/react-query'
+import { fetchConfig } from './api/config'
 import { setUnauthorizedHandler } from './api/client'
 import { useSession } from './hooks/useSession'
 
@@ -73,7 +81,13 @@ const router = createBrowserRouter(
         { path: '/', element: <OverviewPage /> },
         { path: '/logs', element: <LogsPage /> },
         { path: '/usage', element: <UsagePage /> },
-        ...['/providers', '/models', '/routes', '/prompts', '/apps', '/keys', '/playground', '/compare'].map(
+        { path: '/prompts', element: <PromptsPage /> },
+        { path: '/routes', element: <RoutesPage /> },
+        { path: '/providers', element: <ProvidersPage /> },
+        { path: '/models', element: <ModelsPage /> },
+        { path: '/playground', element: <PlaygroundPage /> },
+        { path: '/compare', element: <ComparePage /> },
+        ...['/apps', '/keys'].map(
           (path) => ({
             path,
             element: (
@@ -120,16 +134,41 @@ function SettingsPage() {
             </div>
           </div>
         </section>
-        <section className="box">
-          <div className="boxhead">
-            <h2>系统配置</h2>
-          </div>
-          <div className="empty" style={{ padding: '48px 16px' }}>
-            配置来自 gateway.yaml 静态文件，只读浏览接口属 M4（/admin/config）
-          </div>
-        </section>
+        <SystemConfigSection />
       </div>
     </>
+  )
+}
+
+/** 系统配置只读区（M4）：/admin/config 脱敏数据 */
+function SystemConfigSection() {
+  const config = useQuery({ queryKey: ['config'], queryFn: fetchConfig })
+  const c = config.data
+  return (
+    <section className="box">
+      <div className="boxhead">
+        <h2>系统配置</h2>
+        <span className="tag">只读 · 配置来自 gateway.yaml，修改需编辑并重启</span>
+      </div>
+      <div className="pad stack">
+        {c ? (
+          <div className="detail">
+            <span>服务名称</span><span className="mono">{c.service_name}</span>
+            <span>运行环境</span><span>{c.environment}</span>
+            <span>客户端密钥数</span><span>{c.api_key_count}</span>
+            <span>管理密钥数</span><span>{c.admin_api_key_count}</span>
+            <span>限流</span><span>{c.rate_limit.enabled ? `${c.rate_limit.requests_per_minute} 次/分钟（burst ${c.rate_limit.burst}）` : '关闭'}</span>
+            <span>重试</span><span>每路由最多 {c.retry.max_attempts_per_route} 次</span>
+            <span>熔断</span><span>连续失败 {c.circuit_breaker.failure_threshold} 次触发，冷却 {c.circuit_breaker.cooldown_seconds}s</span>
+            <span>数据保留</span><span>用量 {c.retention.usage_retention_days} 天 · 检查点 {c.retention.checkpoint_retention_hours} 小时</span>
+            <span>控制台</span><span>{c.console.enabled ? '已启用' : '已关闭'} · 会话 {Math.round(c.console.session_ttl_seconds / 3600)} 小时</span>
+            <span>指标端点</span><span>{c.metrics.enabled ? (c.metrics.auth_required ? '开启（需鉴权）' : '开启（公开）') : '关闭'}</span>
+          </div>
+        ) : (
+          <div className="empty">加载中…</div>
+        )}
+      </div>
+    </section>
   )
 }
 

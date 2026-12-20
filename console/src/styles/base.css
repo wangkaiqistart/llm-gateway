@@ -155,3 +155,5 @@ h1{font-size:22px}.head{margin-bottom:16px;gap:12px}.head .row.title{gap:12px}.h
 .drawerPanel{position:fixed;top:0;right:0;bottom:0;width:min(540px,100vw);z-index:8;
   border-radius:0;max-height:100dvh;overflow-y:auto;animation:pop .22s var(--curve)}
 .drawerPanel .boxhead{position:sticky;top:0;z-index:2;background:white;border-bottom:1px solid var(--line)}
+
+.btn.sm{height:28px;padding:0 10px;font-size:12px;border-radius:6px}

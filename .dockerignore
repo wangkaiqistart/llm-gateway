@@ -28,9 +28,11 @@ Makefile
 docker-compose.yml
 Dockerfile
 
-# 构建产物与临时文件
+# 构建产物与临时文件（console 的产物由镜像内阶段构建，源 dist 不进上下文）
 dist/
 build/
+console/node_modules/
+console/dist/
 *.egg-info/
 __pycache__/
 .DS_Store

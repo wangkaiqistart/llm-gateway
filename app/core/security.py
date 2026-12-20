@@ -58,10 +58,20 @@ async def authenticate(
     # lower() 让 "Bearer" / "bearer" 大小写都能识别；[7:] 去掉 "bearer " 这 7 个字符
     if authorization and authorization.lower().startswith("bearer "):
         supplied = authorization[7:].strip()
-    # hmac.compare_digest 是常数时间比较：无论两个字符串在第几个字符出现差异，耗时都基本相同。
-    # 普通的 == 在第一个不同字符处就返回，攻击者可以通过测量响应时间逐字符猜出 Key，
-    # 这类攻击叫时序攻击（timing attack）。
+
+    # 管理会话 Cookie 通道（specs/003）：业务 Key 不匹配时，若请求携带有效的
+    # 管理会话（gw_admin_session），以管理员会话身份通过业务鉴权——
+    # 控制台的 Prompt 模板管理页需要读写 /v1/prompts（业务 Key 与管理 Key
+    # 是两套体系，管理员不该为了用控制台再配一份业务 Key）。
+    # 会话指纹进入用量记录，与普通调用方同口径可追溯。
     if not supplied or not any(hmac.compare_digest(supplied, candidate) for candidate in configured):
+        store = getattr(request.app.state, "session_store", None)
+        if store is not None:
+            session_cookie = request.cookies.get("gw_admin_session")
+            if session_cookie:
+                fingerprint = store.validate(session_cookie)
+                if fingerprint is not None:
+                    return fingerprint
         raise GatewayError(
             "Invalid or missing API key",
             status_code=401,

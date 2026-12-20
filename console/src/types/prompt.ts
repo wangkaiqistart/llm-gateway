@@ -32,7 +32,3 @@ export interface PromptRenderRequest {
   version?: number
 }
 
-export interface RenderResult {
-  prompt: PromptRecord
-  rendered: string
-}

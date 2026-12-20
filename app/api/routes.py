@@ -418,6 +418,76 @@ async def route_status(request: Request, _: AdminIdentity):
     }
 
 
+# ============================================================================
+# 只读配置端点（specs/003 FR-010）：脱敏白名单投影。
+# 安全模型（R-4 / 宪法 V）：响应模型显式声明全部字段——新增配置字段
+# 默认不进响应（漏配 = 不暴露而非全暴露）；密钥只留 ***尾4位 / 数量。
+# 契约：specs/003 contracts/config-api.md（SC-003：明文密钥零命中）。
+# ============================================================================
+
+
+class SanitizedProvider(BaseModel):
+    base_url: str
+    enabled: bool
+    timeout_seconds: float
+    api_key_masked: str
+
+
+class SanitizedConfig(BaseModel):
+    service_name: str
+    environment: str
+    api_key_count: int
+    admin_api_key_count: int
+    providers: dict[str, SanitizedProvider]
+    models: dict[str, dict[str, object]]
+    pricing: dict[str, dict[str, object]]
+    rate_limit: dict[str, object]
+    retry: dict[str, object]
+    circuit_breaker: dict[str, object]
+    retention: dict[str, object]
+    console: dict[str, object]
+    metrics: dict[str, object]
+
+
+def _mask_secret(secret: object) -> str:
+    """SecretStr → 空串（未配置）或 ***+尾4位（业界惯例：尾缀风险可接受）"""
+    # 只处理两种形态：SecretStr（有 get_secret_value）或普通 str
+    raw = getattr(secret, "get_secret_value", None)
+    fetched: object = raw() if callable(raw) else (secret if isinstance(secret, str) else "")
+    value = fetched if isinstance(fetched, str) else ""
+    if not value:
+        return ""
+    return f"***{value[-4:]}" if len(value) > 4 else "***"
+
+
+@router.get("/admin/config")
+async def admin_config(request: Request, _: AdminIdentity) -> SanitizedConfig:
+    config = request.app.state.config
+    return SanitizedConfig(
+        service_name=config.service_name,
+        environment=config.environment,
+        api_key_count=len(config.api_keys),
+        admin_api_key_count=len(config.admin_api_keys),
+        providers={
+            name: SanitizedProvider(
+                base_url=p.base_url,
+                enabled=p.enabled,
+                timeout_seconds=p.timeout_seconds,
+                api_key_masked=_mask_secret(p.api_key),
+            )
+            for name, p in config.providers.items()
+        },
+        models={alias: m.model_dump(mode="json") for alias, m in config.models.items()},
+        pricing={name: p.model_dump(mode="json") for name, p in config.pricing.items()},
+        rate_limit=config.rate_limit.model_dump(mode="json"),
+        retry=config.retry.model_dump(mode="json"),
+        circuit_breaker=config.circuit_breaker.model_dump(mode="json"),
+        retention=config.retention.model_dump(mode="json"),
+        console=config.console.model_dump(mode="json"),
+        metrics=config.metrics.model_dump(mode="json"),
+    )
+
+
 # 指标端点：输出 Prometheus 文本格式，供监控系统抓取（FR-001~007）。
 # 配置在函数内部检查（新版 FastAPI 的 include_router 把子路由器打包成
 # _IncludedRouter，无法在 app.router.routes 层面按 path 条件摘除）：

@@ -12,7 +12,6 @@ import type {
   PromptCreateRequest,
   PromptRecord,
   PromptRenderRequest,
-  RenderResult,
 } from '../types/prompt'
 
 /** 列出全部模板的全部版本（后端过滤 archived=0；按 id 升序、版本降序） */
@@ -35,9 +34,14 @@ export function createPromptVersion(body: PromptCreateRequest): Promise<PromptRe
   })
 }
 
-/** 渲染预览（缺变量/语法错 → 422，message 为后端原文） */
-export function renderPrompt(id: string, body: PromptRenderRequest): Promise<RenderResult> {
-  return api<RenderResult>(`/v1/prompts/${encodeURIComponent(id)}/render`, {
+/** 渲染预览（缺变量/语法错 → 422，message 为后端原文）。
+ *  注意：HTTP 端点返回扁平形状 {id, version, role, content}（app/api/routes.py
+ *  的 render_prompt），与 repository 内部的 (PromptRecord, str) 不同 */
+export async function renderPrompt(
+  id: string,
+  body: PromptRenderRequest,
+): Promise<{ id: string; version: number; role: string; content: string }> {
+  return api(`/v1/prompts/${encodeURIComponent(id)}/render`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),

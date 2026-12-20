@@ -305,8 +305,20 @@ schema 迁移等可观测性基建已落地。当前已知边界：
 
 ## 管理控制台（console/）
 
-React 单页应用（`console/` 目录，独立 npm 包），提供会话登录与三个真数据页
-（运行概览 / 调用日志 / 用量与成本）；其余页面为占位（依赖后续接口）。
+React 单页应用（`console/` 目录，独立 npm 包）。全部页面已就位：
+
+- 运行概览 / 调用日志 / 用量与成本（真实数据，specs/002）
+- 模型路由（链式卡片 + 熔断徽标，只读）
+- Prompt 模板（全功能：新建 / 版本历史 / 激活回滚 / 归档 / 渲染预览）
+- 在线调试（SSE 流式对话；业务密钥仅存浏览器会话内存）
+- 模型对比（三目标并行）
+- 供应商 / 模型列表 / 系统设置（`/admin/config` 脱敏只读）
+
+部署形态：**单镜像**（Dockerfile 两阶段：node 构建前端 → python 运行时），
+`docker compose up --build` 后访问 `http://localhost:8000/console/` 即完整控制台；
+源码运行需先 `make console-build`（SPA 托管探测仓库 `console/dist`），
+深链接（如 `/console/logs?model=x`）刷新不 404，`console.enabled: false`
+可整体下线。
 
 ### 开发形态
 
@@ -335,7 +347,9 @@ cd console && VITE_API_MODE=mock npm run dev
   为近似值（聚合端点无时间桶维度，待真实需求出现再扩展）
 - 桑基图维度为「调用方指纹 → 模型别名 → 供应商」；「应用」实体依赖尚不
   存在的应用管理 API
-- 在线调试（Playground）依赖业务密钥（非管理密钥），方案定为存于
-  sessionStorage（仅会话内存），接入属 M3
-- 生产静态托管（Docker 多阶段构建 + FastAPI SPA 挂载 `/console`）属 M4；
-  当前为开发联调形态
+- 在线调试与模型对比的业务密钥仅存浏览器 sessionStorage（标签页会话）；
+  管理会话 Cookie 可通过业务端点鉴权（控制台管理 Prompt 的通道），会话指纹入账
+- 归档模板不可逆：列表消失、按 ID 可查、建版本与激活被拒、请求引用按
+  不存在处理（错误信息含归档提示）；恢复手段是新建同内容模板
+- 镜像内前后端同源构建（同一构建上下文），无独立前端版本号
+- SPA 回退仅限 /console 前缀的非文件路径，不影响任何 API

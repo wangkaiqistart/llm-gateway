@@ -59,10 +59,10 @@
 
 **Independent Test**: quickstart.md 场景 2 第 2 步——页面完成「新建 → 预览（含缺变量错误）→ 新建 v2 → 激活回 v1 → 归档」全流程
 
-- [ ] T009 [US3] console/src/features/prompts/PromptsPage.tsx：模板库列表（名称/当前激活版本/更新时间，list 数据按 id 分组取激活行）+ 新建表单（DrawerShell 复用：名称/描述/角色 select/内容 textarea，变量用 {{ var }} 占位提示）；mutation 成功 → invalidateQueries(['prompts'])（R-12）
-- [ ] T010 [US3] console/src/features/prompts/PromptDetailDrawer.tsx：版本历史抽屉（该 id 全版本列表 + 激活徽标 + 每版本内容查看）+ 「激活此版本」按钮（activate mutation，成功后徽标移动无刷新）+「归档」按钮（二次确认弹层，归档后列表即时消失）；归档模板的抽屉禁用全部操作
-- [ ] T011 [US3] 渲染预览：抽屉内「渲染预览」面板——从模板 content 解析 {{ var }} 占位动态生成变量输入框 + render 调用展示结果；422 错误（缺变量/语法错）原样展示后端 message（FR-006 场景 6）
-- [ ] T012 [US3] console/src/mocks/ 扩展：prompts 系列 mock handler（含 activate/archive/422 分支），mock 模式可全流程演示
+- [x] T009 [US3] console/src/features/prompts/PromptsPage.tsx：模板库列表（名称/当前激活版本/更新时间，list 数据按 id 分组取激活行）+ 新建表单（DrawerShell 复用：名称/描述/角色 select/内容 textarea，变量用 {{ var }} 占位提示）；mutation 成功 → invalidateQueries(['prompts'])（R-12）
+- [x] T010 [US3] console/src/features/prompts/PromptDetailDrawer.tsx：版本历史抽屉（该 id 全版本列表 + 激活徽标 + 每版本内容查看）+ 「激活此版本」按钮（activate mutation，成功后徽标移动无刷新）+「归档」按钮（二次确认弹层，归档后列表即时消失）；归档模板的抽屉禁用全部操作
+- [x] T011 [US3] 渲染预览：抽屉内「渲染预览」面板——从模板 content 解析 {{ var }} 占位动态生成变量输入框 + render 调用展示结果；422 错误（缺变量/语法错）原样展示后端 message（FR-006 场景 6）
+- [x] T012 [US3] console/src/mocks/ 扩展：prompts 系列 mock handler（含 activate/archive/422 分支），mock 模式可全流程演示
 
 **Checkpoint**: Prompt 页可独立验收（依赖 T005/T006 端点或 mock 先行）。
 
@@ -74,7 +74,7 @@
 
 **Independent Test**: quickstart.md 场景 2 第 1 步——卡片与配置一致、熔断徽标实时、只读标注
 
-- [ ] T013 [US2] console/src/features/routes/RoutesPage.tsx：routesStatusKey 数据（已有 api/routes.ts）——每别名一张卡片（策略徽标 + 路由链 [供应商/真实模型/权重] + 主备连线视觉复用原型 .chain/.target 样式）；页头熔断徽标区（每供应商 StatusTag：正常/熔断打开 + 连续失败计数）；30s 轮询；页头「只读 · 修改需编辑 gateway.yaml 并重启」标注
+- [x] T013 [US2] console/src/features/routes/RoutesPage.tsx：routesStatusKey 数据（已有 api/routes.ts）——每别名一张卡片（策略徽标 + 路由链 [供应商/真实模型/权重] + 主备连线视觉复用原型 .chain/.target 样式）；页头熔断徽标区（每供应商 StatusTag：正常/熔断打开 + 连续失败计数）；30s 轮询；页头「只读 · 修改需编辑 gateway.yaml 并重启」标注
 
 **Checkpoint**: 路由页可独立验收。
 
@@ -86,11 +86,11 @@
 
 **Independent Test**: quickstart.md 场景 2 第 3 步——逐字流式、路由/Token/耗时回显、密钥刷新保留关标签页消失
 
-- [ ] T014 [P] [US4] console/src/lib/sse.ts：`parseSseStream(res, onDelta, onDone)` ——ReadableStream 按 `\n\n` 分帧、`data: [DONE]` 终止、delta.content 增量回调、末帧 usage 回调（R-7；后端 chunk 格式对照 app/services/gateway.py stream 的 SSE 输出）
-- [ ] T015 [P] [US4] console/src/hooks/usePlaygroundKey.ts：sessionStorage['gw-playground-key'] 读写 hook（刷新保留/关标签页消失，R-8）+ 未配置时调用方禁发
-- [ ] T016 [US4] console/src/api/chat.ts：`streamChat(key, body, callbacks)`——fetch POST /v1/chat/completions（stream:true，Authorization: Bearer 业务密钥，不走 Cookie 通道）+ sse.ts 消费；错误分支（401/429/上游错）抛 ApiError 语义
-- [ ] T017 [US4] console/src/features/playground/PlaygroundPage.tsx：聊天 split 布局（原型 .chat/.thread/.bubble/.compose 样式平移）——左侧对话（逐字流式渲染 + 多轮上下文 + 完成后小字回显命中模型/Token/耗时，数据来自末帧 usage + 响应头 X-Request-ID）；右侧参数面板（模型别名 select[来自 /v1/models]/Prompt 模板 select[来自 prompts list，触发 gateway_prompt]/温度滑块[原型 .toggle]）+ 密钥输入（type=password + 「仅存本浏览器会话」提示）；mock 模式模拟逐字输出（延迟 50ms/字）
-- [ ] T018 [US4] 手工验收 quickstart 场景 2 第 3 步（含密钥生命周期验证）
+- [x] T014 [P] [US4] console/src/lib/sse.ts：`parseSseStream(res, onDelta, onDone)` ——ReadableStream 按 `\n\n` 分帧、`data: [DONE]` 终止、delta.content 增量回调、末帧 usage 回调（R-7；后端 chunk 格式对照 app/services/gateway.py stream 的 SSE 输出）
+- [x] T015 [P] [US4] console/src/hooks/usePlaygroundKey.ts：sessionStorage['gw-playground-key'] 读写 hook（刷新保留/关标签页消失，R-8）+ 未配置时调用方禁发
+- [x] T016 [US4] console/src/api/chat.ts：`streamChat(key, body, callbacks)`——fetch POST /v1/chat/completions（stream:true，Authorization: Bearer 业务密钥，不走 Cookie 通道）+ sse.ts 消费；错误分支（401/429/上游错）抛 ApiError 语义
+- [x] T017 [US4] console/src/features/playground/PlaygroundPage.tsx：聊天 split 布局（原型 .chat/.thread/.bubble/.compose 样式平移）——左侧对话（逐字流式渲染 + 多轮上下文 + 完成后小字回显命中模型/Token/耗时，数据来自末帧 usage + 响应头 X-Request-ID）；右侧参数面板（模型别名 select[来自 /v1/models]/Prompt 模板 select[来自 prompts list，触发 gateway_prompt]/温度滑块[原型 .toggle]）+ 密钥输入（type=password + 「仅存本浏览器会话」提示）；mock 模式模拟逐字输出（延迟 50ms/字）
+- [x] T018 [US4] 手工验收 quickstart 场景 2 第 3 步（含密钥生命周期验证）
 
 **Checkpoint**: Playground 可独立验收。
 
@@ -102,7 +102,7 @@
 
 **Independent Test**: quickstart.md 场景 2 第 4 步——三卡并行独立完成、非法目标提交前拦截
 
-- [ ] T019 [US5] console/src/features/compare/ComparePage.tsx：测试消息 textarea + 三个目标选择器（数据来自 /v1/models：别名与展开项[锁定形式 id]下拉 + 可手输；提交前对照同响应校验，R-9）+「开始对比」→ `Promise.allSettled` 三路非流式 chat（复用 chat.ts 的非流式分支或独立 fetch；各自计时）；结果三卡并排（回复/耗时/Token/预估成本[前端按 config pricing 算或显示 —]/命中模型）；失败卡显示错误（原型 .compareCard 风格）；mock 模式三路模拟（不同延迟）
+- [x] T019 [US5] console/src/features/compare/ComparePage.tsx：测试消息 textarea + 三个目标选择器（数据来自 /v1/models：别名与展开项[锁定形式 id]下拉 + 可手输；提交前对照同响应校验，R-9）+「开始对比」→ `Promise.allSettled` 三路非流式 chat（复用 chat.ts 的非流式分支或独立 fetch；各自计时）；结果三卡并排（回复/耗时/Token/预估成本[前端按 config pricing 算或显示 —]/命中模型）；失败卡显示错误（原型 .compareCard 风格）；mock 模式三路模拟（不同延迟）
 
 **Checkpoint**: 对比页可独立验收。
 
@@ -116,17 +116,17 @@
 
 ### Tests for User Story 6（先写、确认失败）
 
-- [ ] T020 [P] [US6] 新建 tests/test_config_endpoint.py：(a) GET /admin/config 200 且响应含 service_name/providers/models/pricing/console 段（对照 contracts/config-api.md 形状）；(b) **脱敏断言**：make_config 注入已知明文密钥（test-key/upstream-a 等）→ 响应全文以这些字面量检索零命中（SC-003）；api_key_masked 为空串或 ***+尾4 位形态；(c) 非 admin → 401；(d) Cookie 通道可用（复用 specs/002 会话测试模式）
-- [ ] T021 [P] [US6] 新建 tests/test_spa.py：(a) 构建 dist 后（测试里用 tmp 假 dist：index.html + assets/app-abc123.js）GET /console/ → 200 HTML；(b) GET /console/logs?model=x → 200 且返回 index.html（SPA 回退）；(c) GET /console/assets/app-abc123.js → 200 且 Cache-Control 含 max-age=31536000+immutable；(d) GET /console/ 的 Cache-Control 含 no-cache；(e) /v1/models、/admin/routes、/metrics 不受 catch-all 影响（正常 API 响应）；(f) console.enabled=false → /console 全部 404；(g) dist 缺失 → 404 且 API 正常；(h) 路径逃逸 GET /console/../app/config.py → 404/400（resolve 检查）
+- [x] T020 [P] [US6] 新建 tests/test_config_endpoint.py：(a) GET /admin/config 200 且响应含 service_name/providers/models/pricing/console 段（对照 contracts/config-api.md 形状）；(b) **脱敏断言**：make_config 注入已知明文密钥（test-key/upstream-a 等）→ 响应全文以这些字面量检索零命中（SC-003）；api_key_masked 为空串或 ***+尾4 位形态；(c) 非 admin → 401；(d) Cookie 通道可用（复用 specs/002 会话测试模式）
+- [x] T021 [P] [US6] 新建 tests/test_spa.py：(a) 构建 dist 后（测试里用 tmp 假 dist：index.html + assets/app-abc123.js）GET /console/ → 200 HTML；(b) GET /console/logs?model=x → 200 且返回 index.html（SPA 回退）；(c) GET /console/assets/app-abc123.js → 200 且 Cache-Control 含 max-age=31536000+immutable；(d) GET /console/ 的 Cache-Control 含 no-cache；(e) /v1/models、/admin/routes、/metrics 不受 catch-all 影响（正常 API 响应）；(f) console.enabled=false → /console 全部 404；(g) dist 缺失 → 404 且 API 正常；(h) 路径逃逸 GET /console/../app/config.py → 404/400（resolve 检查）
 
 ### Implementation for User Story 6
 
-- [ ] T022 [US6] app/api/routes.py：`GET /admin/config`（AdminIdentity）——新建 SanitizedConfig 响应模型（白名单字段集见 data-model.md §2：api_key_masked=***尾4位/空、api_keys 只报数量、providers/models/pricing/运行参数摘要；R-4 白名单原则：模型显式声明，新配置字段默认不进响应）
-- [ ] T023 [US6] 新建 app/api/spa.py：dist 路径探测（`/app/console/dist` → 仓库根推导，plan 部署契约第 1 条）+ `GET /console/{path:path}` catch-all（路径 resolve 安全检查 → 文件命中返回 FileResponse[assets/* 加 immutable 长缓存头，其余 no-cache]→ 回退 index.html[no-cache]，R-5/R-11）；产物缺失 + enabled=true → logger.warning 后恒 404；app/main.py 在 include_router 之后注册（R-6 顺序），enabled=false 不注册
-- [ ] T024 [US6] 前端三页只读化：console/src/api/config.ts 封装 + ProvidersPage（名称/地址/启用/密钥打码 + 只读标注）/ ModelsPage（别名展开路由与价格）/ settingsPage 配置只读区（替换 M2 占位文案）；「配置来自 gateway.yaml，修改需编辑并重启」统一标注（FR-011）；mock handler 补 config
-- [ ] T025 [US6] Dockerfile 多阶段改造：阶段 1 `node:22-slim AS console-build`（COPY console/package*.json → npm ci → COPY console/ → npm run build，层缓存友好）；阶段 2 既有 python 段追加 `COPY --from=console-build /console/dist /app/console/dist`（plan 部署契约第 4 条）；.dockerignore 确认 console/node_modules 与 console/dist 排除（构建上下文瘦身，源 dist 由阶段内构建产出）
-- [ ] T026 [US6] 运行 T020/T021 至全绿；`docker compose up --build` 全链路验收 quickstart 场景 4（登录→12 页→深链接刷新→缓存头→API 共存）与场景 5（源码布局 make console-build + make run 同 200）
-- [ ] T027 [US6] Playwright 端到端：M3 四页（路由卡片/Prompt 全流程/Playground 流式与密钥生命周期/对比三卡）+ M4（config 页脱敏展示、深链接刷新）走查，截图留档
+- [x] T022 [US6] app/api/routes.py：`GET /admin/config`（AdminIdentity）——新建 SanitizedConfig 响应模型（白名单字段集见 data-model.md §2：api_key_masked=***尾4位/空、api_keys 只报数量、providers/models/pricing/运行参数摘要；R-4 白名单原则：模型显式声明，新配置字段默认不进响应）
+- [x] T023 [US6] 新建 app/api/spa.py：dist 路径探测（`/app/console/dist` → 仓库根推导，plan 部署契约第 1 条）+ `GET /console/{path:path}` catch-all（路径 resolve 安全检查 → 文件命中返回 FileResponse[assets/* 加 immutable 长缓存头，其余 no-cache]→ 回退 index.html[no-cache]，R-5/R-11）；产物缺失 + enabled=true → logger.warning 后恒 404；app/main.py 在 include_router 之后注册（R-6 顺序），enabled=false 不注册
+- [x] T024 [US6] 前端三页只读化：console/src/api/config.ts 封装 + ProvidersPage（名称/地址/启用/密钥打码 + 只读标注）/ ModelsPage（别名展开路由与价格）/ settingsPage 配置只读区（替换 M2 占位文案）；「配置来自 gateway.yaml，修改需编辑并重启」统一标注（FR-011）；mock handler 补 config
+- [x] T025 [US6] Dockerfile 多阶段改造：阶段 1 `node:22-slim AS console-build`（COPY console/package*.json → npm ci → COPY console/ → npm run build，层缓存友好）；阶段 2 既有 python 段追加 `COPY --from=console-build /console/dist /app/console/dist`（plan 部署契约第 4 条）；.dockerignore 确认 console/node_modules 与 console/dist 排除（构建上下文瘦身，源 dist 由阶段内构建产出）
+- [x] T026 [US6] 运行 T020/T021 至全绿；`docker compose up --build` 全链路验收 quickstart 场景 4（登录→12 页→深链接刷新→缓存头→API 共存）与场景 5（源码布局 make console-build + make run 同 200）
+- [x] T027 [US6] Playwright 端到端：M3 四页（路由卡片/Prompt 全流程/Playground 流式与密钥生命周期/对比三卡）+ M4（config 页脱敏展示、深链接刷新）走查，截图留档
 
 **Checkpoint**: 一条 docker compose up 出完整产品——控制台全线闭环。
 
@@ -134,9 +134,9 @@
 
 ## Phase 8: Polish & Cross-Cutting Concerns
 
-- [ ] T028 README：控制台章节更新（M3/M4 能力：四页新功能、单镜像部署、/console 访问）；「当前边界」登记：归档不可逆与引用语义、Playground 密钥会话内存、镜像内前后端同源构建（无独立前端版本号）、SPA 回退仅限 /console 前缀；quickstart 形态补 docker compose 一键
-- [ ] T029 TODO.md 第 6 项勾选（Prompt 管理缺口完成）；CHANGELOG「未发布」追加本特性条目
-- [ ] T030 全量门禁终验：`make check`（覆盖率 ≥ 85%）+ `cd console && npx tsc --noEmit && npm run build` + 产物 mock 零命中（延续 specs/002 SC-007 口径）+ quickstart 五场景关键断言自动化
+- [x] T028 README：控制台章节更新（M3/M4 能力：四页新功能、单镜像部署、/console 访问）；「当前边界」登记：归档不可逆与引用语义、Playground 密钥会话内存、镜像内前后端同源构建（无独立前端版本号）、SPA 回退仅限 /console 前缀；quickstart 形态补 docker compose 一键
+- [x] T029 TODO.md 第 6 项勾选（Prompt 管理缺口完成）；CHANGELOG「未发布」追加本特性条目
+- [x] T030 全量门禁终验：`make check`（覆盖率 ≥ 85%）+ `cd console && npx tsc --noEmit && npm run build` + 产物 mock 零命中（延续 specs/002 SC-007 口径）+ quickstart 五场景关键断言自动化
 
 ---
 

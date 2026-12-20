@@ -216,3 +216,17 @@ def test_console_config_rejects_invalid_values():
                 "console": {"login_rate_per_minute": 0},
             }
         )
+
+
+async def test_admin_session_cookie_works_on_business_endpoints(tmp_path):
+    """specs/003：管理会话 Cookie 可通过业务鉴权（控制台 Prompt 页管理通道）"""
+    async with gateway_client(_config(tmp_path / "db.sqlite"), _ok_upstream) as client:
+        await client.post("/admin/session", json={"key": ADMIN_KEY})
+        # 业务 Key 为 test-key；用 admin 会话 Cookie（无业务 Key 头）调用 /v1/prompts
+        res = await client.get("/v1/prompts")
+        assert res.status_code == 200
+        # 无效 Cookie 仍然 401
+        client.cookies.clear()
+        client.cookies.set("gw_admin_session", "bogus-token")
+        res = await client.get("/v1/prompts")
+        assert res.status_code == 401

@@ -133,3 +133,133 @@ export const mockSignOut = (): void => {
 }
 
 export const currentMockSession = (): SessionInfo | null => mockSession
+
+// ── Prompt 管理 mock（specs/003 US3）──────────────────────────────────
+import type { PromptRecord } from '../types/prompt'
+
+/** 模板存储（模块内存——页面刷新即重置，与演示语义一致） */
+const promptStore: PromptRecord[] = [
+  { id: 'waybill-analyzer', version: 2, name: '运单异常分析', description: '分析运单异常原因',
+    role: 'system', content: '请分析运单 {{ waybill_no }} 的异常原因，用 {{ language }} 给出建议。',
+    is_active: true, created_at: hoursAgo(26), archived: false },
+  { id: 'waybill-analyzer', version: 1, name: '运单异常分析', description: '分析运单异常原因',
+    role: 'system', content: '请分析运单 {{ waybill_no }} 的异常原因。',
+    is_active: false, created_at: hoursAgo(50), archived: false },
+  { id: 'code-review', version: 1, name: '代码审查', description: null,
+    role: 'system', content: '请审查这段 {{ language }} 代码，指出影响运行的问题。',
+    is_active: true, created_at: hoursAgo(72), archived: false },
+]
+
+export function mockPromptList(): PromptRecord[] {
+  return promptStore.filter((p) => !p.archived)
+}
+
+export function mockCreatePrompt(body: Record<string, unknown>): PromptRecord {
+  const id = String(body.id ?? '')
+  const existing = promptStore.filter((p) => p.id === id)
+  const version = existing.length ? Math.max(...existing.map((p) => p.version)) + 1 : 1
+  const record: PromptRecord = {
+    id, version,
+    name: String(body.name ?? id),
+    description: (body.description as string | undefined) ?? null,
+    role: String(body.role ?? 'system'),
+    content: String(body.content ?? ''),
+    is_active: body.activate !== false,
+    created_at: new Date().toISOString(),
+    archived: false,
+  }
+  if (record.is_active) {
+    for (const p of existing) p.is_active = false
+  }
+  promptStore.push(record)
+  return record
+}
+
+export function mockActivate(id: string, version: number): PromptRecord {
+  const all = promptStore.filter((p) => p.id === id)
+  if (!all.length) throw new ApiErrorMock(404, `Prompt '${id}' was not found`, 'prompt_not_found')
+  if (!all.some((p) => p.version === version)) {
+    throw new ApiErrorMock(404, `Prompt '${id}' version ${version} was not found`, 'prompt_not_found')
+  }
+  for (const p of all) p.is_active = p.version === version
+  return all.find((p) => p.version === version)!
+}
+
+export function mockArchive(id: string): void {
+  const all = promptStore.filter((p) => p.id === id)
+  if (!all.length) throw new ApiErrorMock(404, `Prompt '${id}' was not found`, 'prompt_not_found')
+  for (const p of all) p.archived = true
+}
+
+export function mockRender(id: string, variables: Record<string, string>): { id: string; version: number; role: string; content: string } {
+  const active = promptStore.filter((p) => p.id === id && !p.archived).sort((a, b) => b.version - a.version)[0]
+  if (!active) throw new ApiErrorMock(404, `Prompt '${id}' was not found`, 'prompt_not_found')
+  let out = active.content
+  for (const m of active.content.matchAll(/\{\{\s*([a-zA-Z_][a-zA-Z0-9_]*)\s*\}\}/g)) {
+    const name = m[1]!
+    if (!(name in variables)) {
+      throw new ApiErrorMock(422, `Prompt rendering failed: 变量 ${name} 缺失（StrictUndefined）`, 'prompt_render_error')
+    }
+    out = out.replaceAll(m[0], variables[name]!)
+  }
+  return { id, version: active.version, role: active.role, content: out }
+}
+
+// 本文件不能 import api/client（循环依赖），mock 专用错误类
+class ApiErrorMock extends Error {
+  constructor(
+    public status: number,
+    message: string,
+    public code: string,
+  ) {
+    super(message)
+  }
+}
+
+// ── M4：config / models mock ──────────────────────────────────────────
+export const mockConfig = {
+  service_name: 'llm-gateway',
+  environment: 'development',
+  api_key_count: 1,
+  admin_api_key_count: 1,
+  providers: {
+    openai: { base_url: 'https://api.openai.com/v1', enabled: true, timeout_seconds: 120, api_key_masked: '***4f2a' },
+    deepseek: { base_url: 'https://api.deepseek.com/v1', enabled: true, timeout_seconds: 120, api_key_masked: '' },
+    google: { base_url: 'https://generativelanguage.googleapis.com/v1', enabled: false, timeout_seconds: 120, api_key_masked: '***9x2e' },
+  },
+  models: {
+    fast: { strategy: 'weighted_round_robin', routes: [
+      { provider: 'openai', model: 'gpt-5.4-mini', weight: 3, api: 'chat' },
+      { provider: 'deepseek', model: 'deepseek-flash', weight: 1, api: 'chat' },
+    ]},
+    smart: { strategy: 'priority', routes: [
+      { provider: 'openai', model: 'gpt-5.4', weight: 1, api: 'both' },
+      { provider: 'deepseek', model: 'deepseek-flash', weight: 1, api: 'chat' },
+    ]},
+    vision: { strategy: 'priority', routes: [{ provider: 'google', model: 'gemini-2.5-flash', weight: 1, api: 'chat' }]},
+  },
+  pricing: {
+    'gpt-5.4': { input_per_million: 1.75, output_per_million: 14 },
+    'gpt-5.4-mini': { input_per_million: 0.25, output_per_million: 2 },
+    'deepseek-flash': { input_per_million: 0.28, output_per_million: 0.42 },
+    'gemini-2.5-flash': { input_per_million: 0.3, output_per_million: 2.5 },
+  },
+  rate_limit: { enabled: true, requests_per_minute: 60, burst: 10 },
+  retry: { max_attempts_per_route: 2 },
+  circuit_breaker: { failure_threshold: 5, cooldown_seconds: 30 },
+  retention: { usage_retention_days: 90, checkpoint_retention_hours: 24 },
+  console: { enabled: true, session_ttl_seconds: 86400, login_rate_per_minute: 5 },
+  metrics: { enabled: true, auth_required: false },
+}
+
+export const mockModels = {
+  data: [
+    { id: 'fast', created: 0 },
+    { id: 'fast::openai::gpt-5.4-mini', created: 0, gateway_alias: 'fast' },
+    { id: 'fast::deepseek::deepseek-flash', created: 0, gateway_alias: 'fast' },
+    { id: 'smart', created: 0 },
+    { id: 'smart::openai::gpt-5.4', created: 0, gateway_alias: 'smart' },
+    { id: 'vision', created: 0 },
+    { id: 'vision::google::gemini-2.5-flash', created: 0, gateway_alias: 'vision' },
+  ],
+}

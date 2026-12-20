@@ -152,6 +152,13 @@ def create_app(
     # /metrics 的 enabled / auth_required 开关在路由函数内部检查
     # （新版 FastAPI 的 include_router 打包 _IncludedRouter，路由表层面无法条件摘除）
     app.include_router(router)
+
+    # SPA 静态托管（specs/003）：必须在 API 路由之后注册——
+    # catch-all 只兜 /console 前缀，/v1、/admin、/metrics 永不被吞（R-6）。
+    # enabled=false 时不注册（/console 404）；产物缺失在运行时降级 404 + 告警
+    from app.api.spa import register_spa
+
+    register_spa(app, enabled=gateway_config.console.enabled)
     return app
 
 

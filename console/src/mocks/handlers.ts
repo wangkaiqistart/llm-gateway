@@ -16,7 +16,14 @@
 import { ApiError } from '../api/client'
 import {
   currentMockSession,
+  mockActivate,
+  mockConfig,
+  mockModels,
+  mockArchive,
+  mockCreatePrompt,
+  mockPromptList,
   mockRecent,
+  mockRender,
   mockRoutes,
   mockSignIn,
   mockSignOut,
@@ -30,7 +37,7 @@ export async function handleMock<T>(path: string, init?: RequestInit): Promise<T
   await delay(400)
   const method = (init?.method ?? 'GET').toUpperCase()
   // 去掉 query string 后查表
-  const [route] = path.split('?')
+  const [route = ''] = path.split('?')
   const query = new URLSearchParams(path.split('?')[1] ?? '')
 
   // ── 会话三端点 ──────────────────────────────────────────────
@@ -62,6 +69,39 @@ export async function handleMock<T>(path: string, init?: RequestInit): Promise<T
   }
   if (route === '/admin/routes') {
     return mockRoutes as T
+  }
+  if (route === '/admin/config') {
+    return mockConfig as T
+  }
+  if (route === '/v1/models') {
+    return mockModels as T
+  }
+
+  // ── Prompt 管理（specs/003 US3）────────────────────────────
+  if (route === '/v1/prompts' && method === 'GET') {
+    return mockPromptList() as T
+  }
+  if (route === '/v1/prompts' && method === 'POST') {
+    const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, string>
+    if (body.id === 'archived-demo') {
+      throw new ApiError(422, 'Prompt is archived and frozen', 'prompt_archived')
+    }
+    return mockCreatePrompt(body) as T
+  }
+  const activateMatch = route.match(/^\/v1\/prompts\/([^/]+)\/activate$/)
+  if (activateMatch && method === 'POST') {
+    const body = JSON.parse(String(init?.body ?? '{}')) as { version: number }
+    return mockActivate(decodeURIComponent(activateMatch[1]!), body.version) as T
+  }
+  const promptMatch = route.match(/^\/v1\/prompts\/([^/]+)(?:\?.*)?$/)
+  if (promptMatch && method === 'DELETE') {
+    mockArchive(decodeURIComponent(promptMatch[1]!))
+    return undefined as T
+  }
+  if (promptMatch && method === 'POST' && route.endsWith('/render')) {
+    const id = decodeURIComponent(route.slice('/v1/prompts/'.length, -'/render'.length))
+    const body = JSON.parse(String(init?.body ?? '{}')) as { variables: Record<string, string> }
+    return mockRender(id, body.variables ?? {}) as T
   }
 
   throw new ApiError(404, `mock 层未实现的路径：${method} ${route}`, 'not_implemented')

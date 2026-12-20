@@ -26,6 +26,16 @@ const NavEntry = memo(function NavEntry({ path, label, icon, group }: {
   )
 })
 
+/** 底部设置项同样 memo（footer 也在 session 刷新的重渲染路径上） */
+const SettingsNav = memo(function SettingsNav() {
+  return (
+    <NavLink to="/settings" className={({ isActive }) => `nav${isActive ? ' active' : ''}`}>
+      <Icon name="settings" />
+      系统设置
+    </NavLink>
+  )
+})
+
 export function Layout() {
   const navigate = useNavigate()
   const { data: session } = useSession()
@@ -50,10 +60,7 @@ export function Layout() {
           ))}
         </nav>
         <footer>
-          <NavLink to="/settings" className={({ isActive }) => `nav${isActive ? ' active' : ''}`}>
-            <Icon name="settings" />
-            系统设置
-          </NavLink>
+          <SettingsNav />
           <div className="profile row">
             <span className="avatar">{initials}</span>
             <div className="grow">
