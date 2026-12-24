@@ -12,7 +12,7 @@ install:
 
 # 本地运行（优先用 gateway.yaml，未复制时自动回退 example 配置）
 run:
-	GATEWAY_CONFIG=gateway.yaml uv run uvicorn app.main:app --reload --port 8000
+	uv run uvicorn app.main:app $(if $(wildcard .env),--env-file .env) --reload --port 8000
 
 # 全量测试（含覆盖率门禁 ≥ 85%，与 CI 完全一致）
 test:

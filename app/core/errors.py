@@ -54,7 +54,12 @@ class GatewayError(Exception):
 #   True  = 临时性故障（超时、429、5xx 等），GatewayService 会退避后重试同一路由
 #   False = 重试也不会成功（如 400 参数错误、401 Key 错误），直接切换到下一条路由
 class UpstreamError(GatewayError):
-    def __init__(self, message: str, *, status_code: int = 502, retryable: bool = False, details: Any = None):
+    def __init__(
+        self, message: str, *, status_code: int = 502, retryable: bool = False, details: Any = None,
+        upstream_status: int | None = None, reason: str = "invalid_response",
+    ):
+        self.upstream_status = upstream_status
+        self.reason = reason
         super().__init__(message, status_code=status_code, error_type="upstream_error", details=details)
         self.retryable = retryable
 

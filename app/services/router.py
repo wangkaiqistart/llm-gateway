@@ -21,9 +21,11 @@ from __future__ import annotations
 import itertools
 import time
 from dataclasses import dataclass
+from typing import Any
 
 from app.config import CircuitBreakerConfig, GatewayConfig, RouteTarget
 from app.core.errors import GatewayError
+from app.services.capabilities import filter_targets
 
 
 # 单个供应商的熔断状态
@@ -44,6 +46,12 @@ class ModelRouter:
         # 模型别名 → 无限递增计数器（0, 1, 2, ...），加权轮询时用来决定这次轮到谁
         self._counters: dict[str, itertools.count] = {}
 
+    def reconfigured(self, config: GatewayConfig) -> ModelRouter:
+        # 发布价格或路由时，已打开的熔断器仍须保护同一批上游。
+        router = ModelRouter(config)
+        router._circuits = self._circuits
+        return router
+
     # 计算某个模型别名的候选路由列表（已排好尝试顺序）。
     # 参数：
     #   model  客户端请求中的模型别名，对应配置 models 的键
@@ -52,13 +60,17 @@ class ModelRouter:
     # 可能抛出：
     #   GatewayError 404 model_not_found    别名不存在
     #   GatewayError 503 no_healthy_route   所有路由都被过滤掉（已禁用 / 不支持该 API / 熔断中）
-    def candidates(self, model: str, api: str) -> list[RouteTarget]:
+    def candidates(
+        self, model: str, api: str, body: dict[str, Any] | None = None, *, preview: bool = False
+    ) -> list[RouteTarget]:
         route_config = self.config.models.get(model)
         selected_provider: str | None = None
         selected_upstream: str | None = None
         if route_config is None and model.count("::") == 2:
             alias, selected_provider, selected_upstream = model.split("::", 2)
             route_config = self.config.models.get(alias)
+        if route_config is None and preview:
+            return []
         if route_config is None:
             raise GatewayError(
                 f"Unknown model alias: {model}",
@@ -76,10 +88,13 @@ class ModelRouter:
             for route in route_config.routes
             if self.config.providers[route.provider].enabled
             and route.api in (api, "both")
-            and self._is_available(route.provider)
             and (selected_provider is None or route.provider == selected_provider)
             and (selected_upstream is None or route.model == selected_upstream)
         ]
+        available = filter_targets(self.config, available, api, body or {})
+        if preview:
+            return available
+        available = [r for r in available if self._is_available(r.provider)]
         if not available:
             raise GatewayError(
                 f"No healthy route supports {api!r} for model {model!r}",

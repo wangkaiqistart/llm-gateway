@@ -7,6 +7,7 @@
 
 /** 原始用量记录（usage_events 表的一行，GET /admin/usage 的 data 元素） */
 export interface UsageEvent {
+  metadata_json?: string | null
   request_id: string | null
   created_at: string
   api_key_hash: string
@@ -68,4 +69,16 @@ export interface UsageSummary {
 export interface TimeRange {
   since?: string
   until?: string
+}
+
+export type FlowGroup = Pick<UsageEvent, 'api_key_hash' | 'requested_model' | 'provider'> & { requests: number }
+export interface Analytics {
+  buckets: { ts: string; requests: number; tokens: number; cost: number }[]
+  flows: FlowGroup[]
+  latency: Quantiles | null
+  ttft: Quantiles | null
+  tokens_per_second: number | null
+  traced: number
+  switched: number
+  providers: { name: string; attempts: number; success: number; timeout: number; switches: number }[]
 }

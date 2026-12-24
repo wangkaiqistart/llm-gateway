@@ -61,7 +61,32 @@ export async function handleMock<T>(path: string, init?: RequestInit): Promise<T
   // ── 数据端点 ────────────────────────────────────────────────
   if (route === '/admin/usage') {
     const limit = Number(query.get('limit') ?? 100)
-    return { data: mockRecent.slice(0, limit) } as T
+    const offset = Number(query.get('offset') ?? 0)
+    const keyword = query.get('q')?.toLowerCase() ?? ''
+    const rows = mockRecent.filter(r =>
+      (!query.get('status') || r.status === query.get('status')) &&
+      (!query.get('caller') || r.api_key_hash === query.get('caller')) &&
+      (!query.get('model') || r.requested_model === query.get('model')) &&
+      (!query.get('provider') || r.provider === query.get('provider')) &&
+      [r.request_id, r.api_key_hash, r.requested_model, r.upstream_model]
+        .some(v => v?.toLowerCase().includes(keyword)))
+    return { data: rows.slice(offset, offset + limit) } as T
+  }
+  if(route==='/admin/usage/analytics'){
+    const start=Date.parse(query.get('since')!)
+    const end=Date.parse(query.get('until')!)
+    const step=Number(query.get('bucket_hours'))*3600000
+    const buckets=Array.from({length:Math.ceil((end-start)/step)},(_,i)=>({ts:new Date(start+i*step).toISOString(),requests:0,tokens:0,cost:0}))
+    const flows=[]
+    for(const r of mockRecent){
+      const bucket=buckets[Math.floor((Date.parse(r.created_at)-start)/step)]
+      if(!bucket) continue
+      bucket.requests++
+      bucket.tokens+=(r.input_tokens??0)+(r.output_tokens??0)
+      bucket.cost+=r.cost_usd??0
+      flows.push({...r,requests:1})
+    }
+    return {buckets,flows,latency:null,ttft:null,tokens_per_second:null,providers:[],traced:0,switched:0} as T
   }
   if (route === '/admin/usage/summary') {
     const groupBy = (query.get('group_by') ?? 'model') as 'model' | 'provider' | 'caller'
@@ -98,10 +123,10 @@ export async function handleMock<T>(path: string, init?: RequestInit): Promise<T
     mockArchive(decodeURIComponent(promptMatch[1]!))
     return undefined as T
   }
-  if (promptMatch && method === 'POST' && route.endsWith('/render')) {
+  if (method === 'POST' && /^\/v1\/prompts\/[^/]+\/render$/.test(route)) {
     const id = decodeURIComponent(route.slice('/v1/prompts/'.length, -'/render'.length))
-    const body = JSON.parse(String(init?.body ?? '{}')) as { variables: Record<string, string> }
-    return mockRender(id, body.variables ?? {}) as T
+    const body = JSON.parse(String(init?.body ?? '{}')) as { variables: Record<string, string>; version?: number }
+    return mockRender(id, body.variables ?? {}, body.version) as T
   }
 
   throw new ApiError(404, `mock 层未实现的路径：${method} ${route}`, 'not_implemented')

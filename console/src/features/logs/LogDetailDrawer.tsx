@@ -6,9 +6,10 @@
 
 import { useState } from 'react'
 import { DrawerShell, Icon, StatusTag } from '../../components/basics'
-import { fmtInt, fmtLatency, fmtUsd } from '../../lib/format'
+import { fmtInt, fmtLatency, fmtRequestCost } from '../../lib/format'
 import type { UsageEvent } from '../../types/usage'
 
+import { attemptLabel, attemptsFrom } from './attempts'
 export function LogDetailDrawer({ row, onClose }: { row: UsageEvent; onClose: () => void }) {
   const [copied, setCopied] = useState(false)
 
@@ -19,6 +20,12 @@ export function LogDetailDrawer({ row, onClose }: { row: UsageEvent; onClose: ()
     setTimeout(() => setCopied(false), 1500)
   }
 
+  const attempts = attemptsFrom(row)
+  const duration = Math.max(
+    row.latency_ms,
+    attempts.reduce((s, a) => s + a.elapsed_ms, 0),
+    1,
+  )
   const ok = row.status === 'success'
 
   return (
@@ -28,7 +35,13 @@ export function LogDetailDrawer({ row, onClose }: { row: UsageEvent; onClose: ()
         <span className="row">
           <span className="mono">{row.request_id ?? '—'}</span>
           {row.request_id && (
-            <button type="button" className="icon" title="复制 Request ID" aria-label="复制 Request ID" onClick={copyRequestId}>
+            <button
+              type="button"
+              className="icon"
+              title="复制 Request ID"
+              aria-label="复制 Request ID"
+              onClick={copyRequestId}
+            >
               <Icon name={copied ? 'check' : 'copy'} />
             </button>
           )}
@@ -62,7 +75,7 @@ export function LogDetailDrawer({ row, onClose }: { row: UsageEvent; onClose: ()
         <span>缓存 Token</span>
         <span>{fmtInt(row.cached_tokens)}</span>
         <span>预估费用</span>
-        <span>{fmtUsd(row.cost_usd)}</span>
+        <span>{fmtRequestCost(row.cost_usd)}</span>
         <span>重试次数</span>
         <span>{fmtInt(row.retries)}</span>
         <span>故障转移次数</span>
@@ -76,19 +89,38 @@ export function LogDetailDrawer({ row, onClose }: { row: UsageEvent; onClose: ()
       <h3>执行时间线</h3>
       <div className="timeline">
         <div className="event">
-          <strong className="mono">{row.created_at}</strong>
-          <p>接收请求，鉴权与限流检查通过</p>
+          <strong>请求模型</strong>
+          <p>{row.requested_model}</p>
         </div>
-        {(row.retries ?? 0) > 0 && (
+        {attempts.map((attempt, i) => (
+          <div className="event" key={i}>
+            <strong>
+              尝试 {i + 1} · {fmtLatency(attempt.elapsed_ms)}
+            </strong>
+            <p>
+              {attempt.provider} / {attempt.model}
+            </p>
+            <div className="attemptBar" title="本次尝试耗时占请求总耗时的比例">
+              <span
+                className={attempt.result === 'success' ? 'ok' : ''}
+                style={{ width: (100 * attempt.elapsed_ms) / duration + '%' }}
+              />
+            </div>
+            <span className={attempt.result === 'success' ? 'good' : 'bad'}>{attemptLabel(attempt)}</span>
+          </div>
+        ))}
+        {!attempts.length && (row.retries ?? 0) > 0 && (
           <div className="event">
             <strong className="mono">+重试</strong>
             <p>同路由重试 {row.retries} 次（指数退避）</p>
           </div>
         )}
-        {(row.fallbacks ?? 0) > 0 && (
+        {!attempts.length && (row.fallbacks ?? 0) > 0 && (
           <div className="event">
             <strong className="mono">+切换</strong>
-            <p>故障转移 {row.fallbacks} 次，最终路由 {row.provider ?? '无可用供应商'}</p>
+            <p>
+              故障转移 {row.fallbacks} 次，最终路由 {row.provider ?? '无可用供应商'}
+            </p>
           </div>
         )}
         <div className="event">

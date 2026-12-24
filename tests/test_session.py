@@ -163,12 +163,11 @@ async def test_login_rate_limited_after_burst(tmp_path):
 
 
 async def test_dev_mode_login_without_admin_keys(tmp_path):
-    """admin_api_keys 为空且非 production：登录直接放行签发（与网关侧开发模式语义一致）"""
-    config = make_config(tmp_path / "db.sqlite")  # 不设 admin_api_keys
+    """所有环境都要求独立管理凭据。"""
+    config = make_config(tmp_path / "db.sqlite", admin_api_keys=[])
     async with gateway_client(config, _ok_upstream) as client:
         res = await client.post("/admin/session", json={"key": "anything"})
-        assert res.status_code == 200
-        assert res.json()["role"] == "admin"
+        assert res.status_code == 503
 
 
 # ---------- 会话过期（FR-002 / FR-004）----------

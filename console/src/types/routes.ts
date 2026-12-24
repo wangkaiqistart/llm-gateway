@@ -26,6 +26,7 @@ export interface CircuitStatus {
 
 /** GET /admin/routes 响应体 */
 export interface RoutesStatus {
+  default_model?:string
   models: Record<string, ModelRouteInfo>
   circuits: Record<string, CircuitStatus>
 }

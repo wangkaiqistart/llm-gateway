@@ -52,7 +52,7 @@ class InMemoryRateLimiter:
     # 参数 identity：调用方身份标识
     # 返回值：无；令牌充足时直接返回，请求继续处理
     # 可能抛出：GatewayError（429，rate_limit_exceeded），表示超出限流
-    async def check(self, identity: str) -> None:
+    async def check(self, identity: str, *, rpm: int | None = None) -> None:
         # 关闭限流时直接放行
         if not self.config.enabled:
             return
@@ -60,9 +60,9 @@ class InMemoryRateLimiter:
         # 都不会让它倒退，所以计算时间差更可靠
         now = time.monotonic()
         # 每秒补充的令牌数
-        refill_per_second = self.config.requests_per_minute / 60
+        refill_per_second = (rpm or self.config.requests_per_minute) / 60
         # 桶容量
-        capacity = float(self.config.burst)
+        capacity = float(rpm or self.config.burst)
         async with self._lock:
             # 新调用方第一次请求时创建一个装满令牌的桶，让它一开始就能使用突发额度
             bucket = self._buckets.setdefault(identity, Bucket(capacity, now))

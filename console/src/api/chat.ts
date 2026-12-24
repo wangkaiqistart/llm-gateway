@@ -18,44 +18,61 @@ export interface ChatOptions {
   model: string
   messages: ChatMessage[]
   temperature?: number
+  top_p?: number
+  max_tokens?: number
   /** Prompt 模板引用（网关私有字段，转发前被网关剥离注入） */
-  gatewayPrompt?: { id: string; variables?: Record<string, string> }
+  gatewayPrompt?: { id: string; version?: number; variables?: Record<string, string> }
+}
+
+export function chatBody({ gatewayPrompt, ...params }: ChatOptions, stream: boolean) {
+  return JSON.stringify({
+    ...params,
+    stream,
+    ...(stream ? { stream_options: { include_usage: true } } : {}),
+    ...(gatewayPrompt ? { gateway_prompt: gatewayPrompt } : {}),
+  })
 }
 
 export interface StreamCallbacks {
+  onRaw?: (text: string) => void
+  onStart: (requestId: string) => void
   onDelta: (text: string) => void
   onDone: (info: { usage: SseUsage | null; requestId: string | null; model?: string }) => void
   onError: (message: string) => void
 }
 
 /** 流式对话：逐字回调 + 完成时回传用量与请求 ID（供路由/耗时回显） */
-export async function streamChat(key: string, opts: ChatOptions, cb: StreamCallbacks): Promise<void> {
+export async function streamChat(
+  key: string,
+  opts: ChatOptions,
+  cb: StreamCallbacks,
+  signal: AbortSignal,
+): Promise<void> {
   let res: Response
   try {
     res = await fetch('/v1/chat/completions', {
       method: 'POST',
-      credentials: 'include',
+      signal,
+      credentials: 'omit',
       headers: {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${key}`,
       },
-      body: JSON.stringify({
-        model: opts.model,
-        messages: opts.messages,
-        temperature: opts.temperature,
-        stream: true,
-        ...(opts.gatewayPrompt ? { gateway_prompt: opts.gatewayPrompt } : {}),
-      }),
+      body: chatBody(opts, true),
     })
   } catch {
     cb.onError('无法连接网关，请确认服务已启动')
     return
   }
+  const requestId = res.headers.get('X-Request-ID')
+  if (requestId) cb.onStart(requestId)
   if (!res.ok) {
     // 上游/网关错误：错误体是 OpenAI 风格 JSON
     let message = `请求失败（HTTP ${res.status}）`
+    const raw = await res.text()
+    cb.onRaw?.(raw)
     try {
-      const body = (await res.json()) as { error?: { message?: string } }
+      const body = JSON.parse(raw) as { error?: { message?: string } }
       if (body.error?.message) message = body.error.message
     } catch {
       // 保持默认文案
@@ -63,60 +80,66 @@ export async function streamChat(key: string, opts: ChatOptions, cb: StreamCallb
     cb.onError(message)
     return
   }
-  const requestId = res.headers.get('X-Request-ID')
-  let model: string | undefined
   await parseSseStream(res, {
+    onRaw: cb.onRaw,
     onDelta: cb.onDelta,
-    onDone: (usage) => cb.onDone({ usage, requestId, model }),
-    onError: () => cb.onError('流式连接中断'),
+    onDone: (usage, model) => cb.onDone({ usage, requestId, model }),
+    onError: (err) => cb.onError(err instanceof Error ? err.message : '流式连接中断'),
   })
-  // 注：完整 model 字段在首帧 chunk.model，此处从简——路由结果以 requestId 查用量记录为准
 }
 
 export interface ChatOnceResult {
   content: string
-  usage: { prompt_tokens?: number; completion_tokens?: number } | null
+  usage: SseUsage | null
   model: string | null
   latencyMs: number
+  requestId?: string
 }
 
 /** 非流式一次性调用（模型对比）：返回内容/用量/命中模型/耗时 */
-export async function chatOnce(key: string, opts: ChatOptions): Promise<ChatOnceResult> {
+export async function chatOnce(
+  key: string,
+  opts: ChatOptions,
+  signal?: AbortSignal,
+  onRaw?: (raw: string, id?: string) => void,
+): Promise<ChatOnceResult> {
   const t0 = performance.now()
   const res = await fetch('/v1/chat/completions', {
     method: 'POST',
-    credentials: 'include',
+    signal,
+    credentials: 'omit',
     headers: {
       'Content-Type': 'application/json',
       Authorization: `Bearer ${key}`,
     },
-    body: JSON.stringify({
-      model: opts.model,
-      messages: opts.messages,
-      temperature: opts.temperature,
-      ...(opts.gatewayPrompt ? { gateway_prompt: opts.gatewayPrompt } : {}),
-    }),
+    body: chatBody(opts, false),
   })
+  const requestId = res.headers.get('X-Request-ID') ?? undefined
+  const raw = await res.text()
+  onRaw?.(raw, requestId)
   const latencyMs = Math.round(performance.now() - t0)
   if (!res.ok) {
     let message = `HTTP ${res.status}`
     try {
-      const body = (await res.json()) as { error?: { message?: string } }
+      const body = JSON.parse(raw) as { error?: { message?: string } }
       if (body.error?.message) message = body.error.message
     } catch {
       // 保持默认
     }
     throw new Error(message)
   }
-  const body = (await res.json()) as {
+  const body = JSON.parse(raw) as {
     model?: string
-    usage?: { prompt_tokens?: number; completion_tokens?: number }
+    usage?: SseUsage
     choices?: { message?: { content?: string } }[]
   }
+  const content = body?.choices?.[0]?.message?.content
+  if (typeof content !== 'string') throw new Error('响应缺少消息正文，请查看原始响应')
   return {
-    content: body.choices?.[0]?.message?.content ?? '',
+    content,
     usage: body.usage ?? null,
     model: body.model ?? null,
+    requestId,
     latencyMs,
   }
 }

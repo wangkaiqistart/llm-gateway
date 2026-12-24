@@ -13,6 +13,7 @@ import {
   listPrompts,
 } from '../../api/prompts'
 import { promptsKey } from '../../api/keys'
+import { QueryPanel } from '../../components/widgets'
 import { Empty, Icon } from '../../components/basics'
 import { fmtTime } from '../../lib/format'
 import { PromptDetailDrawer } from './PromptDetailDrawer'
@@ -23,7 +24,7 @@ export function PromptsPage() {
   const [openId, setOpenId] = useState<string | null>(null)
   const [creating, setCreating] = useState(false)
 
-  const prompts = useQuery({ queryKey: promptsKey, queryFn: listPrompts })
+  const prompts = useQuery({ queryKey: promptsKey, queryFn: listPrompts, retry: 1 })
 
   // list 返回全部版本（id 升序、版本降序）——按 id 分组：组内首行为最新版本
   const grouped = useMemo(() => {
@@ -57,7 +58,7 @@ export function PromptsPage() {
       <div className="head">
         <div className="row title">
           <h1>Prompt 模板</h1>
-          <span className="small">{grouped.length} 个模板</span>
+          {prompts.isSuccess && <span className="small">{grouped.length} 个模板</span>}
         </div>
         <div className="row">
           <button type="button" className="btn primary" onClick={() => setCreating(true)}>
@@ -73,39 +74,39 @@ export function PromptsPage() {
             <h2>模板库</h2>
             <small>变量使用双花括号占位，请求时渲染注入</small>
           </div>
-          {prompts.isLoading ? (
-            <Empty text="加载中…" />
-          ) : grouped.length === 0 ? (
-            <Empty text="还没有模板，点击右上角新建" />
-          ) : (
-            <div className="tablewrap">
-              <table>
-                <thead>
-                  <tr>
-                    <th>名称</th>
-                    <th>模板 ID</th>
-                    <th>角色</th>
-                    <th>当前激活版本</th>
-                    <th>最近更新</th>
-                    <th />
-                  </tr>
-                </thead>
-                <tbody>
-                  {grouped.map((g) => (
-                    <tr key={g.id} data-hit tabIndex={0} onClick={() => setOpenId(g.id)}
-                        onKeyDown={(e) => e.key === 'Enter' && setOpenId(g.id)}>
-                      <td><strong>{g.name}</strong></td>
-                      <td><span className="mono">{g.id}</span></td>
-                      <td><span className="tag">{g.role}</span></td>
-                      <td>{g.activeVersion ? <span className="tag good">v{g.activeVersion}</span> : '—'}</td>
-                      <td>{fmtTime(g.updatedAt)}</td>
-                      <td><Icon name="chevron-right" /></td>
+          <QueryPanel query={prompts}>
+            {grouped.length === 0 ? (
+              <Empty text="还没有模板，点击右上角新建" />
+            ) : (
+              <div className="tablewrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>名称</th>
+                      <th>模板 ID</th>
+                      <th>角色</th>
+                      <th>当前激活版本</th>
+                      <th>最近更新</th>
+                      <th />
                     </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
+                  </thead>
+                  <tbody>
+                    {grouped.map((g) => (
+                      <tr key={g.id} data-hit tabIndex={0} onClick={() => setOpenId(g.id)}
+                          onKeyDown={(e) => e.key === 'Enter' && setOpenId(g.id)}>
+                        <td><strong>{g.name}</strong></td>
+                        <td><span className="mono">{g.id}</span></td>
+                        <td><span className="tag">{g.role}</span></td>
+                        <td>{g.activeVersion ? <span className="tag good">v{g.activeVersion}</span> : '—'}</td>
+                        <td>{fmtTime(g.updatedAt)}</td>
+                        <td><Icon name="chevron-right" /></td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </QueryPanel>
         </section>
       </div>
 

@@ -1,0 +1,34 @@
+.modelCatalog input[type='checkbox'] {
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  margin: 0;
+  vertical-align: middle;
+  accent-color: var(--blue);
+  cursor: pointer;
+}
+.modelCatalog .boxhead label {
+  white-space: nowrap;
+  font-size: 13px;
+}
+.modelCatalog .boxhead + .pad {
+  padding-top: 0;
+  gap: 8px;
+}
+.modelCatalog .modelActions {
+  gap: 6px;
+}
+.modelCatalog a {
+  text-decoration: none;
+}
+.modelCatalog .modelActions a, .modelCatalog .modelActions button:not(:disabled) {
+  color: var(--blue);
+  font-size: 13px;
+  padding: 4px 2px;
+}
+.modelCatalog a:hover {
+  text-decoration: underline;
+}
+.modelCatalog .modelActions button:disabled {
+  opacity: .45;
+}

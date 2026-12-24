@@ -21,10 +21,12 @@ import time
 from datetime import datetime, timezone
 from typing import Annotated, Any
 
+import aiosqlite
 from fastapi import APIRouter, Cookie, Depends, Query, Request
 from fastapi.responses import JSONResponse, PlainTextResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field, SecretStr
 
+from app.config import GatewayConfig
 from app.core.errors import GatewayError
 from app.core.metrics import render_prometheus
 from app.core.security import authenticate, authenticate_admin, key_fingerprint
@@ -37,6 +39,7 @@ from app.schemas import (
     PromptRender,
     ResponsesRequest,
 )
+from app.services.access import check_model
 
 # 路由器对象，在 app/main.py 中通过 app.include_router(router) 挂载
 router = APIRouter()
@@ -76,16 +79,20 @@ AdminIdentity = Annotated[str, Depends(authenticate_admin)]
 @router.post("/v1/chat/completions")
 async def chat_completions(payload: ChatCompletionRequest, request: Request, identity: Identity):
     # 把模型别名挂到 request.state，供访问日志中间件读取（即使后续路由失败也有值）
+    if "model" not in payload.model_fields_set:
+        payload.model = request.app.state.config.default_model or ""
+    check_model(request, payload.model)
+    gateway = request.app.state.gateway
     request.state.model = payload.model
     # exclude_none=True：去掉值为 None 的字段，避免把客户端没填的参数以 null 形式发给上游
     # （有些供应商收到 "temperature": null 会报错）
-    body, prompt_meta = await request.app.state.gateway.prepare_body(
+    body, prompt_meta = await gateway.prepare_body(
         "chat", payload.model_dump(exclude_none=True), payload.gateway_prompt
     )
     if payload.stream:
         # stream() 返回一个异步生成器（还没开始执行）和请求 ID；
         # 生成器的代码要等 StreamingResponse 开始向客户端发送数据时才真正运行
-        iterator, request_id = await request.app.state.gateway.stream(
+        iterator, request_id = await gateway.stream(
             "chat", body, identity, prompt_meta, request
         )
         return StreamingResponse(
@@ -103,7 +110,7 @@ async def chat_completions(payload: ChatCompletionRequest, request: Request, ide
         )
     # 非流式：等上游返回完整结果（包括可能的重试、故障转移和结构化输出修复）后一次性返回
     # client_request 传给网关服务，让它把 request_id 回写到 request.state（访问日志用）
-    result, request_id = await request.app.state.gateway.call_json(
+    result, request_id = await gateway.call_json(
         "chat", body, identity, prompt_meta, client_request=request
     )
     return JSONResponse(result, headers={"X-Request-ID": request_id})
@@ -114,12 +121,16 @@ async def chat_completions(payload: ChatCompletionRequest, request: Request, ide
 # Prompt 模板注入 instructions 字段，上游路径也是 /v1/responses。
 @router.post("/v1/responses")
 async def responses(payload: ResponsesRequest, request: Request, identity: Identity):
+    if "model" not in payload.model_fields_set:
+        payload.model = request.app.state.config.default_model or ""
+    check_model(request, payload.model)
+    gateway = request.app.state.gateway
     request.state.model = payload.model
-    body, prompt_meta = await request.app.state.gateway.prepare_body(
+    body, prompt_meta = await gateway.prepare_body(
         "responses", payload.model_dump(exclude_none=True), payload.gateway_prompt
     )
     if payload.stream:
-        iterator, request_id = await request.app.state.gateway.stream(
+        iterator, request_id = await gateway.stream(
             "responses", body, identity, prompt_meta, request
         )
         return StreamingResponse(
@@ -131,20 +142,28 @@ async def responses(payload: ResponsesRequest, request: Request, identity: Ident
                 "X-Accel-Buffering": "no",
             },
         )
-    result, request_id = await request.app.state.gateway.call_json(
+    result, request_id = await gateway.call_json(
         "responses", body, identity, prompt_meta, client_request=request
     )
     return JSONResponse(result, headers={"X-Request-ID": request_id})
 
 
 # 列出网关对外公开的模型别名（OpenAI GET /v1/models 兼容格式）。
-# 只返回别名，不暴露背后的供应商和真实模型名；按名称排序，保证结果顺序稳定。
+# 仅返回已授权且启用的别名与具体路由。能力按具体模型返回。
 # created 取当前时间，因为别名来自配置文件，并没有真实的创建时间。
 @router.get("/v1/models", response_model=ModelList)
 async def models(request: Request, _: Identity) -> ModelList:
     now = int(time.time())
     data: list[ModelObject] = []
-    for alias, route_config in sorted(request.app.state.config.models.items()):
+    allowed = getattr(request.state, "allowed_models", None)
+    config: GatewayConfig = request.app.state.config
+    for alias, route_config in sorted(config.models.items()):
+        if allowed and alias not in allowed:
+            continue
+        routes=[r for r in route_config.routes if config.providers[r.provider].enabled
+                and config.catalog[r.provider][r.model].enabled]
+        if not routes:
+            continue
         data.append(ModelObject(
             id=alias,
             created=now,
@@ -152,14 +171,18 @@ async def models(request: Request, _: Identity) -> ModelList:
             api=sorted(
                 {
                     api
-                    for route in route_config.routes
+                    for route in routes
                     for api in ([route.api] if route.api != "both" else ["chat", "responses"])
                 }
             ),
             selectable=True,
         ))
-        for route in route_config.routes:
+        for route in routes:
+            spec = config.catalog[route.provider][route.model]
             data.append(ModelObject(
+                capabilities=sorted(spec.capabilities) if spec.capabilities is not None else None,
+                context_window=spec.context_window,
+                max_output_tokens=spec.max_output_tokens,
                 id=f"{alias}::{route.provider}::{route.model}",
                 created=now,
                 owned_by=route.provider,
@@ -169,7 +192,7 @@ async def models(request: Request, _: Identity) -> ModelList:
                 api=[route.api] if route.api != "both" else ["chat", "responses"],
                 selectable=True,
             ))
-    return ModelList(data=data)
+    return ModelList(data=data, default_model=next((m.id for m in data if m.id==config.default_model),None))
 
 
 # 创建 Prompt 模板的新版本，返回 201 Created。
@@ -236,9 +259,19 @@ async def usage(
     limit: int = Query(default=100, ge=1, le=1000),
     since: str | None = Query(default=None),
     until: str | None = Query(default=None),
+    offset: int = Query(default=0, ge=0, le=2_147_483_647),
+    request_id: str = "",
+    q: str = "",
+    status: str = "",
+    caller: str = "",
+    model: str = "",
+    provider: str = "",
 ):
     since_norm, until_norm = _validated_time_range(since, until)
-    return {"data": await request.app.state.usage.recent(limit, since_norm, until_norm)}
+    return {"data": await request.app.state.usage.recent(
+        limit, since_norm, until_norm, offset=offset, request_id=request_id, q=q, status=status,
+        caller=caller, model=model, provider=provider,
+    )}
 
 
 # 管理接口：用量分组聚合统计（请求数、错误率、Token、成本、延迟/TTFT 分位数）。
@@ -255,6 +288,19 @@ async def usage_summary(
 ):
     since_norm, until_norm = _validated_time_range(since, until)
     return await request.app.state.usage.summary(group_by, since_norm, until_norm)
+
+
+@router.get("/admin/usage/analytics")
+def usage_analytics(
+    request: Request, _: AdminIdentity, since: str, until: str,
+    bucket_hours: int = Query(default=1, ge=1, le=24),
+) -> dict[str, Any]:
+    from app.services.analytics import analytics
+
+    start, end = _validated_time_range(since, until)
+    if not start or not end:
+        raise GatewayError("请提供开始和结束时间", status_code=422)
+    return analytics(request.app.state.usage.database_path, start, end, bucket_hours)
 
 
 # 时间参数的统一校验入口：解析 + 归一化 + since<=until 检查。
@@ -337,17 +383,8 @@ async def session_login(payload: SessionLoginRequest, request: Request) -> JSONR
             )
         fingerprint = key_fingerprint(supplied)
     else:
-        # 开发模式（admin_api_keys 为空）：非 production 直接放行，
-        # 身份指纹取来源 IP（与网关侧「空 Key=开发模式」语义一致，FR-008）
-        if config.environment == "production":
-            # 生产环境无管理密钥：沿用既有 503 拒绝（不因登录体系改变）
-            raise GatewayError(
-                "Admin API is not configured",
-                status_code=503,
-                error_type="configuration_error",
-                code="admin_auth_not_configured",
-            )
-        fingerprint = source
+        raise GatewayError("请先配置管理员密钥", status_code=503,
+                           error_type="configuration_error", code="admin_auth_not_configured")
 
     # 签发会话并下发 Cookie（属性见契约端点 1；Max-Age 跟随 TTL 配置）
     store = request.app.state.session_store
@@ -415,6 +452,7 @@ async def route_status(request: Request, _: AdminIdentity):
             alias: model.model_dump(mode="json") for alias, model in request.app.state.config.models.items()
         },
         "circuits": request.app.state.model_router.status(),
+        "default_model": request.app.state.config.default_model,
     }
 
 
@@ -460,14 +498,26 @@ def _mask_secret(secret: object) -> str:
     return f"***{value[-4:]}" if len(value) > 4 else "***"
 
 
+@router.get("/admin/providers/{name}/check")
+async def check_provider(name: str, request: Request, _: AdminIdentity) -> dict[str, list[str]]:
+    config: GatewayConfig = request.app.state.config
+    if name not in config.providers or not config.providers[name].enabled:
+        raise GatewayError("供应商不存在或未启用", status_code=404)
+    configured = set(config.catalog.get(name, {}))
+    available = await request.app.state.upstream.available_models(name)
+    return {"listed": sorted(configured & available), "missing": sorted(configured - available)}
+
+
 @router.get("/admin/config")
 async def admin_config(request: Request, _: AdminIdentity) -> SanitizedConfig:
     config = request.app.state.config
+    async with aiosqlite.connect(config.database_url) as db:
+        count = list(await db.execute_fetchall("SELECT COUNT(*) FROM managed_keys WHERE revoked_at IS NULL"))
     return SanitizedConfig(
         service_name=config.service_name,
         environment=config.environment,
-        api_key_count=len(config.api_keys),
-        admin_api_key_count=len(config.admin_api_keys),
+        api_key_count=count[0][0],
+        admin_api_key_count=sum(bool(k.get_secret_value()) for k in config.admin_api_keys),
         providers={
             name: SanitizedProvider(
                 base_url=p.base_url,

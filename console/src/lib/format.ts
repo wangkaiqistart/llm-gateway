@@ -42,3 +42,10 @@ export function fmtTime(iso: string): string {
   const d = new Date(iso)
   return d.toLocaleString('zh-CN', { hour12: false })
 }
+
+/** 单次调用费用通常不足一美分，保留六位以便与用量账本核对。 */
+export function fmtRequestCost(value: number | null | undefined): string {
+  if (value == null || !Number.isFinite(value)) return '—'
+  if (value > 0 && value < 0.000001) return '<$0.000001'
+  return '$' + value.toFixed(6)
+}

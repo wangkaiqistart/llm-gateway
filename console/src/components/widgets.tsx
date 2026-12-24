@@ -3,7 +3,8 @@
 // ============================================================================
 
 import { PERIODS, type Period } from '../hooks/usePeriod'
-import { fmtUsd } from '../lib/format'
+import { fmtCompact, fmtInt, fmtPct, fmtUsd } from '../lib/format'
+import type { UsageGroup } from '../types/usage'
 import { Icon } from './basics'
 
 export interface MetricDef {
@@ -20,7 +21,7 @@ export function MetricCards({ items }: { items: MetricDef[] }) {
     <section className="box">
       <div className="metrics">
         {items.map((m) => (
-          <button type="button" className="metric" key={m.label}>
+          <div className="metric" key={m.label}>
             <span className="lab">{m.label}</span>
             <span className="figure">{m.value}</span>
             {m.trend && (
@@ -29,7 +30,7 @@ export function MetricCards({ items }: { items: MetricDef[] }) {
                 {m.trend}
               </small>
             )}
-          </button>
+          </div>
         ))}
       </div>
     </section>
@@ -59,7 +60,7 @@ export function PeriodPicker({ period, onChange }: { period: Period; onChange: (
 
 /** CSV 导出（原型 download 函数的模块化版） */
 export function exportCsv(filename: string, rows: (string | number)[][]): void {
-  const csv = rows.map((r) => r.map((c) => String(c)).join(',')).join('\n')
+  const csv = rows.map((r) => r.map((c) => '"' + String(c).replaceAll('"', '""') + '"').join(',')).join('\n')
   const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' })
   const url = URL.createObjectURL(blob)
   const a = document.createElement('a')
@@ -69,19 +70,48 @@ export function exportCsv(filename: string, rows: (string | number)[][]): void {
   URL.revokeObjectURL(url)
 }
 
-/** 汇总行（概览/用量指标卡的取数辅助）：Σ requests 等 */
-export function sumGroups(
-  groups: { requests: number; success: number; error: number; cost_usd?: number | null }[] | undefined,
-): { requests: number; success: number; error: number; errorRate: number | null; cost: number } {
-  if (!groups?.length) return { requests: 0, success: 0, error: 0, errorRate: null, cost: 0 }
-  const requests = groups.reduce((s, g) => s + g.requests, 0)
-  const success = groups.reduce((s, g) => s + g.success, 0)
-  const error = groups.reduce((s, g) => s + g.error, 0)
-  const cost = groups.reduce((s, g) => s + (g.cost_usd ?? 0), 0)
-  return { requests, success, error, errorRate: requests ? error / requests : null, cost }
+type QueryState = {
+  isPending: boolean
+  isError: boolean
+  refetch: () => Promise<unknown>
 }
 
-/** 指标卡组的便捷构造（含成本卡的 USD 格式） */
-export function costCardValue(cost: number): string {
-  return fmtUsd(cost)
+export function QueryPanel({ query, children }: { query: QueryState; children: React.ReactNode }) {
+  if (query.isError) {
+    return (
+      <div className="queryMessage" role="alert">
+        加载失败
+        <button className="btn" type="button" onClick={() => void query.refetch()}>
+          重试
+        </button>
+      </div>
+    )
+  }
+  if (query.isPending)
+    return (
+      <div className="queryMessage" role="status">
+        加载中…
+      </div>
+    )
+  return children
+}
+
+// 四项指标取自同一次聚合。取消计入总请求数，只有 success 计入分子。
+export function UsageMetrics({ query }: { query: QueryState & { data?: { groups: UsageGroup[] } } }) {
+  const groups = query.data?.groups ?? []
+  const total = (key: 'requests' | 'input_tokens' | 'output_tokens' | 'cost_usd' | 'success') =>
+    groups.reduce((sum, g) => sum + (g[key] ?? 0), 0)
+  const requests = total('requests')
+  return (
+    <QueryPanel query={query}>
+      <MetricCards
+        items={[
+          { label: '请求总量', value: fmtInt(requests) },
+          { label: 'Token 用量', value: fmtCompact(total('input_tokens') + total('output_tokens')) },
+          { label: '预估费用', value: fmtUsd(total('cost_usd')) },
+          { label: '请求成功率', value: requests ? fmtPct(total('success') / requests) : '—' },
+        ]}
+      />
+    </QueryPanel>
+  )
 }

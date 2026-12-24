@@ -124,11 +124,44 @@ async def _upgrade_v2(db: aiosqlite.Connection) -> None:
     await db.commit()
 
 
+# 版本 3：密钥和应用保留历史关联，配置版本仅保存可编辑的非敏感字段。
+async def _upgrade_v3(db: aiosqlite.Connection) -> None:
+    await db.executescript("""
+        CREATE TABLE IF NOT EXISTS applications (
+            id INTEGER PRIMARY KEY, name TEXT UNIQUE NOT NULL, description TEXT NOT NULL,
+            enabled INTEGER NOT NULL, models TEXT NOT NULL, rpm INTEGER, monthly_budget REAL,
+            created_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS managed_keys (
+            fingerprint TEXT PRIMARY KEY, digest TEXT UNIQUE NOT NULL,
+            app_id INTEGER NOT NULL REFERENCES applications(id), name TEXT NOT NULL,
+            enabled INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL,
+            expires_at TEXT, revoked_at TEXT, last_used_at TEXT
+        );
+        CREATE INDEX IF NOT EXISTS managed_keys_app ON managed_keys(app_id);
+        CREATE TABLE IF NOT EXISTS config_versions (
+            version INTEGER PRIMARY KEY, payload TEXT NOT NULL, actor TEXT NOT NULL,
+            note TEXT NOT NULL, created_at TEXT NOT NULL
+        );
+    """)
+    await db.commit()
+
+
+# 凭据按发布版本保留密文，历史版本只持有引用，回滚无需重新输入密钥。
+async def _upgrade_v4(db: aiosqlite.Connection) -> None:
+    await db.execute("""CREATE TABLE IF NOT EXISTS provider_credentials (
+        version INTEGER NOT NULL, provider TEXT NOT NULL, encrypted BLOB NOT NULL,
+        PRIMARY KEY(version, provider))""")
+    await db.commit()
+
+
 # 迁移列表：新增结构变更时在末尾追加（version = 前一个 + 1），
 # 已发布的迁移永不修改（改了会让存量库的版本语义失真）
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(version=1, description="初始表结构收编 + 聚合索引", upgrade=_upgrade_v1),
     Migration(version=2, description="prompts 表新增模板级归档标记", upgrade=_upgrade_v2),
+    Migration(version=3, description="应用、托管密钥与动态配置历史", upgrade=_upgrade_v3),
+    Migration(version=4, description="供应商加密凭据", upgrade=_upgrade_v4),
 )
 
 # 代码当前支持的最新版本（列表最后一个的 version）

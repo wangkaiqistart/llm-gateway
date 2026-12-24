@@ -24,6 +24,8 @@ from app.main import create_app
 from app.services.gateway import GatewayService
 from tests.conftest import gateway_client, make_config
 
+ADMIN_HEADERS = {"x-api-key": "test-admin"}
+
 # ============================================================================
 # 熔断（circuit breaker）
 # ============================================================================
@@ -80,13 +82,13 @@ async def test_circuit_opens_after_threshold_and_recovers_after_cooldown(tmp_pat
         assert calls == ["fallback.test"]
 
         # 管理接口确认熔断状态：primary 失败计数 3、熔断打开
-        routes = (await client.get("/admin/routes", headers=auth_headers)).json()
+        routes = (await client.get("/admin/routes", headers=ADMIN_HEADERS)).json()
         assert routes["circuits"]["primary"]["failures"] == 3
         assert routes["circuits"]["primary"]["open"] is True
 
         # 冷却期结束后熔断自动关闭（_is_available 的惰性重置）
         await asyncio.sleep(0.25)
-        routes = (await client.get("/admin/routes", headers=auth_headers)).json()
+        routes = (await client.get("/admin/routes", headers=ADMIN_HEADERS)).json()
         assert routes["circuits"]["primary"]["open"] is False
 
         # 第 5 个请求：primary 重新进入候选列表（虽然它还是会失败，但被尝试过了）
@@ -136,7 +138,7 @@ async def test_success_resets_circuit_failure_count(tmp_path, auth_headers):
                 json={"model": "smart", "messages": [{"role": "user", "content": "hi"}]},
             )
         # 失败 2 次（请求 1、2 落到 fallback）→ 请求 3、4 由 primary 成功处理
-        routes = (await client.get("/admin/routes", headers=auth_headers)).json()
+        routes = (await client.get("/admin/routes", headers=ADMIN_HEADERS)).json()
         # 成功后计数清零，而不是停留在 2
         assert routes["circuits"]["primary"]["failures"] == 0
         assert routes["circuits"]["primary"]["open"] is False
@@ -294,7 +296,7 @@ async def test_admin_routes_returns_configuration_and_circuits(tmp_path, auth_he
 
     config = make_config(tmp_path / "gateway.db")
     async with gateway_client(config, handler) as client:
-        routes = (await client.get("/admin/routes", headers=auth_headers)).json()
+        routes = (await client.get("/admin/routes", headers=ADMIN_HEADERS)).json()
         # 路由配置：模型别名及其策略、路由列表
         smart = routes["models"]["smart"]
         assert smart["strategy"] == "priority"
@@ -369,7 +371,7 @@ async def test_stream_client_disconnect_records_cancelled_499(tmp_path, auth_hea
 
 
 # 功能点：production 环境的强制配置项（宪法原则 III）。
-# 缺少 api_keys / admin_api_keys / 限流未开启时，配置校验直接失败。
+# 管理密钥和限流为必需项。业务密钥可在首次启动后签发。
 def test_production_config_requires_keys_and_rate_limit(tmp_path: Path):
     def base(**overrides: Any) -> dict[str, Any]:
         raw: dict[str, Any] = {
@@ -409,7 +411,6 @@ def test_production_config_requires_keys_and_rate_limit(tmp_path: Path):
     # 全部满足（含指标鉴权）→ 校验通过
     config = GatewayConfig.model_validate(
         base(
-            api_keys=["client-key"],
             admin_api_keys=["admin-key"],
             rate_limit={"enabled": True, "requests_per_minute": 60, "burst": 10},
             metrics={"enabled": True, "auth_required": True},
@@ -440,7 +441,7 @@ async def test_stream_checkpoint_not_found_returns_404(tmp_path, auth_headers):
     config = make_config(tmp_path / "gateway.db")
     async with gateway_client(config, handler) as client:
         response = await client.get(
-            "/v1/streams/req_doesnotexist/checkpoint", headers=auth_headers
+            "/v1/streams/req_doesnotexist/checkpoint", headers=ADMIN_HEADERS
         )
         assert response.status_code == 404
         body = response.json()
@@ -471,7 +472,7 @@ async def test_stream_unknown_model_yields_sse_error(tmp_path, auth_headers):
         assert '"code": "model_not_found"' in body
         assert "data: [DONE]" in body
         # 用量记录同步为 error / 404
-        usage = (await client.get("/admin/usage", headers=auth_headers)).json()["data"][0]
+        usage = (await client.get("/admin/usage", headers=ADMIN_HEADERS)).json()["data"][0]
         assert usage["status"] == "error"
         assert usage["status_code"] == 404
         assert usage["requested_model"] == "nope"

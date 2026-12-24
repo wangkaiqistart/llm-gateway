@@ -118,9 +118,11 @@ class UsageRepository:
     #        + 输出 × 输出单价 / 100万
     # 例：输入 10、输出 5、无缓存，输入单价 3、输出单价 4 → 10×3/1e6 + 5×4/1e6 = 0.00005
     def calculate_cost(
-        self, model: str, input_tokens: int, output_tokens: int, cached_tokens: int = 0
+        self, model: str, input_tokens: int, output_tokens: int, cached_tokens: int = 0,
+        *, provider: str | None = None,
     ) -> float:
-        price = self.config.pricing.get(model)
+        item = self.config.catalog.get(provider or "", {}).get(model)
+        price = (item.price if item else None) or self.config.pricing.get(model)
         if price is None:
             return 0
         # 未命中缓存的输入 Token 数；用 max(0, ...) 防止上游数据异常（缓存数大于输入数）时出现负数
@@ -185,7 +187,9 @@ class UsageRepository:
     #   until  可选的截止时间（不含）；左闭右开区间 [since, until)
     # 返回值：字典列表，按创建时间倒序（最新的排在前面）；stream 列是 0/1，metadata_json 是 JSON 字符串
     async def recent(
-        self, limit: int = 100, since: str | None = None, until: str | None = None
+        self, limit: int = 100, since: str | None = None, until: str | None = None,
+        *, offset: int = 0, request_id: str = "", q: str = "", status: str = "", caller: str = "",
+        model: str = "", provider: str = "",
     ) -> list[dict[str, Any]]:
         async with aiosqlite.connect(self.database_path) as db:
             # 让查询结果可以按列名访问，dict(row) 能直接得到 {列名: 值}
@@ -200,11 +204,25 @@ class UsageRepository:
             if until is not None:
                 conditions.append("created_at < ?")
                 params.append(until)
+            # 在分页之前筛选。字段名来自固定映射，搜索词按普通文本匹配。
+            for column, value in (
+                ("request_id", request_id), ("status", status), ("api_key_hash", caller),
+                ("requested_model", model), ("provider", provider),
+            ):
+                if value:
+                    conditions.append(f"{column} = ?")
+                    params.append(value)
+            if q.strip():
+                fields = ("request_id", "api_key_hash", "requested_model", "upstream_model")
+                conditions.append("(" + " OR ".join(
+                    f"instr(lower({field}), lower(?)) > 0" for field in fields
+                ) + ")")
+                params.extend([q.strip()] * len(fields))
             where = f"WHERE {' AND '.join(conditions)}" if conditions else ""
             # 接口层已经用 Query(le=1000) 限制过，这里再用 min 兜底一次，防止内部调用传入过大的值
             cursor = await db.execute(
-                f"SELECT * FROM usage_events {where} ORDER BY created_at DESC LIMIT ?",
-                (*params, min(limit, 1000)),
+                f"SELECT * FROM usage_events {where} ORDER BY created_at DESC, rowid DESC LIMIT ? OFFSET ?",
+                (*params, min(limit, 1000), offset),
             )
             rows = await cursor.fetchall()
         # 在 with 块外面转换：此时连接已关闭，但 fetchall 已经把数据全部取到内存里了

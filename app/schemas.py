@@ -53,7 +53,7 @@ class PromptReference(FlexibleModel):
 # POST /v1/chat/completions 的请求体
 class ChatCompletionRequest(FlexibleModel):
     # 模型别名（不是上游真实模型名），由 ModelRouter 解析
-    model: str
+    model: str = ""
     messages: list[ChatMessage]
     # 是否使用 SSE 流式返回
     stream: bool = False
@@ -73,7 +73,7 @@ class ChatCompletionRequest(FlexibleModel):
 
 # POST /v1/responses 的请求体（OpenAI Responses API）
 class ResponsesRequest(FlexibleModel):
-    model: str
+    model: str = ""
     # 输入：可以是一个字符串，也可以是消息 / 内容项组成的列表，所以用 Any
     input: Any
     stream: bool = False
@@ -141,12 +141,16 @@ class ModelObject(BaseModel):
     upstream_model: str | None = None
     api: list[str] = Field(default_factory=list)
     selectable: bool = True
+    capabilities: list[str] | None = None
+    max_output_tokens: int | None = None
+    context_window: int | None = None
 
 
 # GET /v1/models 的响应体，OpenAI 列表格式：{"object": "list", "data": [...]}
 class ModelList(BaseModel):
     object: str = "list"
     data: list[ModelObject]
+    default_model: str | None = None
 
 
 # OpenAI 风格错误对象的结构说明。

@@ -1,7 +1,7 @@
 import react from '@vitejs/plugin-react'
 import { defineConfig, type Plugin } from 'vite'
 
-// /console（无尾斜杠）→ 308 重定向到 /console/。
+// 无尾斜杠时内部补齐 /console/，保留时间范围等查询参数。
 // Vite dev server 对 base 路径的无斜杠访问返回提示文本而非 SPA HTML，
 // 刷新/直链会白屏——生产环境由 FastAPI SPA 挂载层处理（M4），dev 这里补齐。
 function baseSlashRedirect(): Plugin {
@@ -9,8 +9,8 @@ function baseSlashRedirect(): Plugin {
     name: 'base-slash-redirect',
     configureServer(server) {
       server.middlewares.use((req, _res, next) => {
-        if (req.url === '/console') {
-          req.url = '/console/'
+        if (req.url?.split('?')[0] === '/console') {
+          req.url = req.url.replace('/console', '/console/')
         }
         next()
       })

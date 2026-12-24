@@ -23,6 +23,8 @@ import pytest
 
 from tests.conftest import gateway_client, make_config
 
+ADMIN_HEADERS = {"x-api-key": "test-admin"}
+
 
 # 功能点：同一路由的重试、切换到备用路由（fallback），以及用量 / 成本记录是否正确。
 # 模拟的上游行为：primary 总是返回 429（限流，属于可重试状态码），fallback 正常返回。
@@ -69,7 +71,10 @@ async def test_chat_retries_then_falls_back_and_records_usage(tmp_path, auth_hea
         ]
 
         # 查询用量记录（按时间倒序，[0] 就是刚才那次请求）
-        usage = (await client.get("/admin/usage", headers=auth_headers)).json()["data"][0]
+        usage = (await client.get("/admin/usage", headers=ADMIN_HEADERS)).json()["data"][0]
+        attempts = json.loads(usage["metadata_json"])["attempts"]
+        assert [item["http_status"] for item in attempts] == [429, 429, None]
+        assert attempts[-1]["result"] == "success"
         # 最终由 fallback 处理
         assert usage["provider"] == "fallback"
         assert usage["input_tokens"] == 10
@@ -164,7 +169,7 @@ async def test_prompt_version_render_and_injection(tmp_path, auth_headers):
     async with gateway_client(config, handler) as client:
         created = await client.post(
             "/v1/prompts",
-            headers=auth_headers,
+            headers=ADMIN_HEADERS,
             json={
                 "id": "reviewer",
                 "name": "Reviewer",
@@ -179,7 +184,7 @@ async def test_prompt_version_render_and_injection(tmp_path, auth_headers):
         # 渲染预览：{{ language }} 被替换成变量值 Python
         rendered = await client.post(
             "/v1/prompts/reviewer/render",
-            headers=auth_headers,
+            headers=ADMIN_HEADERS,
             json={"variables": {"language": "Python"}},
         )
         assert rendered.json()["content"] == "You review Python code."
@@ -237,7 +242,7 @@ async def test_streaming_sse_is_forwarded_and_usage_is_captured(tmp_path, auth_h
         assert "data: [DONE]" in body
 
         # 网关边转发边解析，从最后一个事件中提取到了 Token 用量
-        usage = (await client.get("/admin/usage", headers=auth_headers)).json()["data"][0]
+        usage = (await client.get("/admin/usage", headers=ADMIN_HEADERS)).json()["data"][0]
         assert usage["input_tokens"] == 3
         assert usage["output_tokens"] == 1
         # 流式请求记录了首 Token 延迟（TTFT）
@@ -245,7 +250,7 @@ async def test_streaming_sse_is_forwarded_and_usage_is_captured(tmp_path, auth_h
         # 用响应头里的请求 ID 查询检查点：状态为 success，内容是累计的文本增量
         checkpoint = (
             await client.get(
-                f"/v1/streams/{response.headers['x-request-id']}/checkpoint", headers=auth_headers
+                f"/v1/streams/{response.headers['x-request-id']}/checkpoint", headers=ADMIN_HEADERS
             )
         ).json()
         assert checkpoint["status"] == "success"
@@ -308,3 +313,54 @@ async def test_gateway_rate_limit_uses_openai_error_shape(tmp_path, auth_headers
         assert second.status_code == 429
         assert second.json()["error"]["type"] == "rate_limit_error"
         assert second.json()["error"]["code"] == "rate_limit_exceeded"
+
+
+@pytest.mark.parametrize("configured", [False, True])
+@pytest.mark.parametrize("stream", [False, True])
+async def test_upstream_401_diagnoses_key_without_echoing_it(tmp_path, auth_headers, configured, stream):
+    from pydantic import SecretStr
+
+    config = make_config(tmp_path / "gateway.db")
+    config.providers["primary"].api_key = SecretStr("provider-test-key" if configured else "")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        expected = "Bearer provider-test-key" if configured else None
+        assert request.headers.get("Authorization") == expected
+        return httpx.Response(401, json={"error": {"message": "invalid provider-test-key"}})
+
+    async with gateway_client(config, handler) as client:
+        response = await client.post(
+            "/v1/chat/completions",
+            headers=auth_headers,
+            json={
+                "model": "smart::primary::primary-model",
+                "messages": [{"role": "user", "content": "test"}],
+                "stream": stream,
+            },
+        )
+        assert response.status_code == (200 if stream else 401)
+        error = json.loads(response.text.splitlines()[0][6:]) if stream else response.json()
+        message = error["error"]["message"]
+        assert "primary: HTTP 401" in message
+        assert ("核对供应商密钥" if configured else "未加载供应商密钥") in message
+        assert "provider-test-key" not in response.text
+
+
+async def test_stream_attempts_capture_404_then_fallback(tmp_path, auth_headers):
+    config = make_config(tmp_path / "gateway.db")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "primary.test":
+            return httpx.Response(404, json={"error": {"message": "private context"}})
+        return httpx.Response(200, content=b"data: [DONE]\n\n")
+
+    async with gateway_client(config, handler) as client:
+        await client.post(
+            "/v1/chat/completions", headers=auth_headers,
+            json={"model": "smart", "messages": [{"role": "user", "content": "hello"}], "stream": True},
+        )
+        row = (await client.get("/admin/usage", headers=ADMIN_HEADERS)).json()["data"][0]
+        attempts = json.loads(row["metadata_json"])["attempts"]
+        assert [(a["provider"], a["http_status"]) for a in attempts] == [("primary", 404), ("fallback", None)]
+        assert attempts[-1]["result"] == "success"
+        assert "private context" not in row["metadata_json"]

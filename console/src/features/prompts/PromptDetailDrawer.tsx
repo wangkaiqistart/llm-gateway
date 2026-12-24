@@ -11,22 +11,14 @@ import { ApiError } from '../../api/client'
 import type { PromptRecord } from '../../types/prompt'
 import { ArchiveConfirm, usePromptMutations } from './PromptsPage'
 
+import { extractVariables } from '../../lib/prompt'
+
 interface TemplateGroup {
   id: string
   versions: PromptRecord[]
   name: string
   activeVersion: number | null
   role: string
-}
-
-/** 从模板内容解析 {{ var }} 占位变量名（去重、保序） */
-function extractVariables(content: string): string[] {
-  const names: string[] = []
-  for (const m of content.matchAll(/\{\{\s*([a-zA-Z_][a-zA-Z0-9_]*)\s*\}\}/g)) {
-    const name = m[1]
-    if (name && !names.includes(name)) names.push(name)
-  }
-  return names
 }
 
 export function PromptDetailDrawer({

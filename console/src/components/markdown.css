@@ -1,0 +1,52 @@
+.markdownAnswer {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.75;
+  margin: 12px 0;
+}
+.markdownAnswer > :first-child {
+  margin-top: 0;
+}
+.markdownAnswer > :last-child {
+  margin-bottom: 0;
+}
+.markdownAnswer p {
+  color: inherit;
+  margin: 0.65em 0;
+}
+.markdownAnswer :is(ol, ul) {
+  padding-left: 1.6em;
+}
+.markdownAnswer :is(h1, h2, h3) {
+  margin: 1em 0 0.4em;
+  font-size: 1.15em;
+  line-height: 1.5;
+}
+.markdownAnswer blockquote {
+  margin: 12px 0;
+  border-left: 3px solid var(--line);
+  padding-left: 12px;
+}
+.markdownAnswer :not(pre) > code {
+  background: var(--wash);
+  padding: 2px 4px;
+  border-radius: 4px;
+}
+.markdownAnswer pre {
+  padding: 0;
+  white-space: pre;
+  overflow: auto;
+  border: 1px solid var(--line);
+}
+.markdownAnswer pre code {
+  display: block;
+  padding: 12px;
+}
+.markdownAnswer :is(td, th) {
+  height: auto;
+  padding: 8px 12px;
+  white-space: normal;
+}
+.markdownAnswer a {
+  color: var(--blue);
+}

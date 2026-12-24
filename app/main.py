@@ -28,6 +28,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
 from app import __version__
+from app.api import management, runtime
 from app.api.routes import router
 from app.config import GatewayConfig, RateLimitConfig, load_config
 from app.core.access_log import AccessLogMiddleware
@@ -106,6 +107,8 @@ def create_app(
         app.state.gateway = GatewayService(
             gateway_config, model_router, upstream, prompts, usage, metrics=app.state.metrics
         )
+        app.state.app_limiter = InMemoryRateLimiter(RateLimitConfig())
+        await runtime.restore(app.state)
         # 服务运行期间停在这里
         yield
         # 关闭顺序：先取消后台任务（清理任务可能正在删行，等它退出再关连接池），
@@ -134,7 +137,10 @@ def create_app(
     # {"detail": [...]} 格式。这里改写成 OpenAI 风格的错误对象，让客户端 SDK 能统一解析；
     # 原始的校验错误列表放在 details 字段里，方便定位是哪个字段出错。
     @app.exception_handler(RequestValidationError)
-    async def validation_error_handler(_: Request, exc: RequestValidationError) -> JSONResponse:
+    async def validation_error_handler(request: Request, exc: RequestValidationError) -> JSONResponse:
+        if request.url.path.startswith(("/admin/config/", "/admin/apps", "/admin/keys")):
+            field = ".".join(map(str, exc.errors()[0]["loc"]))
+            return JSONResponse({"error": {"message": f"请检查字段 {field} 的格式和取值"}}, status_code=422)
         return JSONResponse(
             {
                 "error": {
@@ -152,6 +158,8 @@ def create_app(
     # /metrics 的 enabled / auth_required 开关在路由函数内部检查
     # （新版 FastAPI 的 include_router 打包 _IncludedRouter，路由表层面无法条件摘除）
     app.include_router(router)
+    app.include_router(management.router)
+    app.include_router(runtime.router)
 
     # SPA 静态托管（specs/003）：必须在 API 路由之后注册——
     # catch-all 只兜 /console 前缀，/v1、/admin、/metrics 永不被吞（R-6）。

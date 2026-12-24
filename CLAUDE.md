@@ -16,10 +16,10 @@ uv sync --extra dev
 
 # 首次配置
 cp gateway.example.yaml gateway.yaml   # 或直接用自带的 example 配置启动
-cp .env.example .env                   # 填入 GATEWAY_API_KEY / 上游供应商 Key
+cp .env.example .env                   # 填入 GATEWAY_ADMIN_API_KEY / GATEWAY_MASTER_KEY
 
 # 本地运行
-GATEWAY_CONFIG=gateway.yaml uv run uvicorn app.main:app --reload --port 8000
+make run  # 自动加载项目根目录的 .env，修改后需重启
 
 # 测试（全部测试都不访问真实网络；含覆盖率门禁 ≥ 85%）
 uv run pytest -q
@@ -84,7 +84,7 @@ GatewayConfig ─┬─► run_migrations    schema 版本化迁移（core/migra
 - **模型选择**：客户端传别名（如 `smart`）；也可传 `别名::供应商::真实模型名`（如 `smart::openai::gpt-4o`）锁定具体路由，此时不切换 fallback。
 - **UpstreamClient（upstream.py）**：只发一次请求，不负责重试。错误分两类：超时/网络错误/retry_statuses 状态码 → `retryable=True`；其他 HTTP 错误 → `retryable=False`（直接换路由）。
 - **错误体系（core/errors.py）**：所有业务异常继承 `GatewayError`，统一转成 OpenAI 风格错误体 `{"error": {message, type, param, code}}`，保证 OpenAI SDK 能解析。`UpstreamError.retryable` 决定重试行为；`StructuredOutputError` 表示结构化输出修复次数用尽。
-- **鉴权（core/security.py）**：`Authorization: Bearer` 或 `x-api-key`；Key 只存 SHA-256 前 16 位指纹（用于限流和记账，不存明文）。`api_keys` 配置为空 = 开发模式（不鉴权，按 IP 指纹限流）。管理接口（`/admin/*`）用独立的 `admin_api_keys`。
+- **鉴权（core/security.py）**：业务调用只校验应用托管密钥，保存完整 SHA-256 摘要并使用短指纹记账。空库不放行匿名请求，管理员密钥和会话不能代替推理凭据。旧部署先执行 README 中的离线迁移。
 - **Prompt 注入**：请求中网关私有字段 `gateway_prompt` 引用模板，`prepare_body` 渲染后注入（Chat → messages 首/尾；Responses → instructions 拼接），随后删掉该字段再转发上游。
 
 ### 可观测性（core/metrics.py、core/access_log.py、services/retention.py、core/migration.py）
@@ -99,7 +99,7 @@ GatewayConfig ─┬─► run_migrations    schema 版本化迁移（core/migra
 
 - YAML + `${ENV_VAR}` / `${ENV_VAR:-默认值}` 环境变量展开（密钥放 .env，不进配置文件）。
 - 所有配置模型 `extra="forbid"`，启动时 Pydantic 校验失败直接拒绝启动（fail fast）。
-- 跨字段校验在 `model_validator(mode="after")`：路由引用的 provider 必须已定义；`environment: production` 强制要求非空 api_keys/admin_api_keys、开启限流，且 `metrics.enabled` 时 `metrics.auth_required=true`（第四条底线）。
+- 跨字段校验在 `model_validator(mode="after")`：路由引用的 provider 必须已定义；`environment: production` 强制要求非空 admin_api_keys、开启限流，且 `metrics.enabled` 时 `metrics.auth_required=true`（第四条底线）。
 - `database_url` 相对路径以**配置文件所在目录**为基准解析（不是工作目录）。
 - 保留策略默认值：用量 90 天 / 检查点 24 小时 / 每小时清理（`retention` 段）。
 

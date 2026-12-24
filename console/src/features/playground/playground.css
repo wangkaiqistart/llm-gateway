@@ -1,0 +1,100 @@
+.playground .chat {
+  height: calc(100dvh - 190px);
+  min-height: 480px;
+}
+.playground .thread {
+  overflow-y: auto;
+  min-height: 0;
+}
+.playground .empty {
+  margin: auto;
+}
+.playground .settings {
+  overflow-wrap: anywhere;
+  grid-template-columns: minmax(0, 1fr);
+}
+.playground .compose {
+  display: flex;
+  align-items: end;
+}
+.playground .compose textarea {
+  min-width: 0;
+  flex: 1;
+}
+.playTurn {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.requestInfo {
+  margin: 12px 0;
+  white-space: normal;
+  line-height: 1.8;
+}
+.requestInfo a {
+  color: var(--blue);
+}
+@media (max-width: 900px) {
+  .playground .chat {
+    height: 75dvh;
+  }
+  .playground .thread {
+    padding: 12px;
+  }
+  .playground .bubble {
+    max-width: 100%;
+  }
+  .playground .compose {
+    margin: 12px;
+  }
+}
+.sessionBar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 16px;
+}
+.sessionBar select,
+.sessionBar input {
+  width: 180px;
+  max-width: 100%;
+  min-width: 0;
+}
+
+.rawContent {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 60dvh;
+  overflow: auto;
+  padding: 14px;
+}
+.requestInfo {
+  overflow-wrap: anywhere;
+}
+@media (max-width: 900px) {
+  .sessionBar select,
+  .sessionBar input {
+    flex: 1 1 42%;
+  }
+}
+
+.playground .settings {
+  gap: 12px;
+}
+.playground .settings input[type='checkbox'] {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--blue);
+}
+.playground .settings input[type='range'] {
+  padding: 0;
+  height: 20px;
+  accent-color: var(--blue);
+}
+@media (min-width: 901px) {
+  .playground .chat {
+    position: sticky;
+    top: 24px;
+  }
+}

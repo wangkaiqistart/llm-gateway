@@ -29,6 +29,8 @@ export function usePeriod(): [Period, (p: Period) => void] {
     (p: Period) => setParams((prev) => {
       const next = new URLSearchParams(prev)
       next.set('period', p)
+      next.delete('page')
+      next.delete('detail')
       return next
     }, { replace: true }),
     [setParams],

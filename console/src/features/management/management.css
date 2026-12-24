@@ -1,0 +1,115 @@
+.manage {
+  padding-top: 20px;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+}
+.manage input[type='checkbox'] {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--blue);
+}
+.manage .field,
+.manage input,
+.manage select,
+.manage textarea {
+  min-width: 0;
+  max-width: 100%;
+}
+.manage .row {
+  overflow-wrap: anywhere;
+}
+.manageGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 185px), 1fr));
+  gap: 16px;
+  align-items: end;
+}
+.manage section {
+  min-width: 0;
+}
+.manage .policy {
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  overflow-wrap: anywhere;
+}
+.manage .btn {
+  width: fit-content;
+}
+.manage .policy h3 {
+  font-size: 15px;
+}
+.manage summary {
+  cursor: pointer;
+}
+.manage pre {
+  max-height: 340px;
+  overflow: auto;
+}
+.manage fieldset {
+  min-inline-size: 0;
+  margin: 0;
+}
+.manage .row > input:not([type='checkbox']),
+.manage .row > select {
+  width: auto;
+  max-width: 100%;
+}
+.manage .row > input:not([type='checkbox']) {
+  flex: 1 1 180px;
+}
+.manage pre {
+  word-break: break-word;
+}
+.catalogChoices {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(240px, 100%), 1fr));
+  gap: 10px;
+  overflow: auto;
+  max-height: 280px;
+}
+.manage fieldset.policy {
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+}
+.routeChain {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.routeChain .tag {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  height: auto;
+  min-height: 26px;
+}
+.routeEdit {
+  display: grid;
+  grid-template-columns: auto minmax(100px, 1fr) minmax(130px, 1.6fr) minmax(116px, 0.85fr) 78px auto;
+  align-items: end;
+  gap: 12px;
+  padding: 10px 0;
+  border-top: 1px solid var(--line);
+}
+.routeEdit.dragging:hover {
+  background: var(--soft);
+}
+.grip {
+  cursor: grab;
+  user-select: none;
+  color: var(--blue);
+  background: var(--soft);
+  border-radius: 8px;
+  padding: 8px;
+  white-space: nowrap;
+  text-align: center;
+}
+@media (max-width: 1100px) {
+  .routeEdit {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  }
+  .grip,
+  .routeEdit > .row {
+    grid-column: 1/-1;
+  }
+}

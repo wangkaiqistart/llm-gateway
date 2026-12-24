@@ -123,24 +123,33 @@ llm-gateway/
 
 ## 本地开发
 
+以下命令用于新安装。已有部署先按下方步骤迁移，保留原主密钥。
+
 ```bash
-cp gateway.example.yaml gateway.yaml
-cp .env.example .env
-
 uv sync --extra dev
-set -a
-source .env
-set +a
-
-GATEWAY_CONFIG=gateway.yaml \
-  uv run uvicorn app.main:app --reload --port 8000
+cp -n gateway.example.yaml gateway.yaml
+# 仅当 .env 不存在时生成两个独立密钥，不在终端输出。
+(umask 077 && uv run python - <<'PY'
+from cryptography.fernet import Fernet
+from secrets import token_urlsafe
+with open(".env", "x") as f:
+    print("GATEWAY_ADMIN_API_KEY=" + token_urlsafe(32), file=f)
+    print("GATEWAY_MASTER_KEY=" + Fernet.generate_key().decode(), file=f)
+PY
+)
+make run
 ```
 
-启动后可以访问：
+在另一个终端执行 `make console-install && make console-dev`，打开 [管理控制台](http://localhost:5173/console/)，用 `GATEWAY_ADMIN_API_KEY` 登录。首次启动目录为空，在「动态配置」中添加供应商、发现或手动登记模型，再新增路由别名并发布。第一个别名自动设为默认。进入「应用管理」创建应用，在「API 密钥」签发业务密钥供 SDK 和在线调试使用。
 
-- OpenAPI 文档：<http://localhost:8000/docs>
-- 存活检查：<http://localhost:8000/healthz>
-- 就绪检查：<http://localhost:8000/readyz>
+`make run` 加载项目根目录的 `.env`，已导出的环境变量优先。修改启动配置后需重启。健康检查使用 `/healthz` 和 `/readyz`，两者均不探测上游。
+
+### 从旧版部署配置迁移
+
+1. 停止网关，备份旧版 SQLite、YAML 和环境文件。保持原数据库路径、管理员密钥和主密钥不变。若从未配置主密钥，先生成一次 Fernet 密钥并设置 `GATEWAY_MASTER_KEY`。
+2. 保留原文件和供应商凭据，运行 `uv run python -m app.migrate_config` 演练。演练需要已建表的 v4 数据库。确认记录数后执行 `uv run python -m app.migrate_config --apply`，提交前会验证每个已发布版本。
+3. 迁移会加密部署凭据与自定义请求头，更新各历史版本的凭据引用，保留版本号和说明。没有已发布版本时从旧 YAML 建立首版。旧业务密钥按摘要导入独立应用，保留全部模型权限，已撤销或停用的密钥不会重新启用。
+4. 精简启动配置时保留部署所需的非默认参数。重启并核对版本、应用、密钥和路由。恢复旧版程序时一并还原备份的配置和数据库。
 
 ## Docker
 
@@ -172,35 +181,17 @@ print(response.choices[0].message.content)
 ## 配置示例
 
 ```yaml
+# 启动配置。供应商、模型、路由和业务密钥在控制台维护。
 service_name: unified-llm-gateway
-environment: production
-api_keys:
-  - ${GATEWAY_API_KEY}
+environment: ${GATEWAY_ENV:-development}
+database_url: data/gateway.db
 admin_api_keys:
   - ${GATEWAY_ADMIN_API_KEY}
-database_url: data/gateway.db
-
-providers:
-  openai:
-    base_url: https://api.openai.com
-    api_key: ${OPENAI_API_KEY}
-  backup:
-    base_url: https://backup.example.com
-    api_key: ${BACKUP_API_KEY}
-
-models:
-  smart:
-    strategy: priority
-    routes:
-      - provider: openai
-        model: gpt-4o
-        api: both
-      - provider: backup
-        model: backup-chat
-        api: chat
+metrics:
+  auth_required: true
 ```
 
-生产环境必须显式配置 `GATEWAY_API_KEY` 和独立的 `GATEWAY_ADMIN_API_KEY`，不应依赖匿名开发模式。`environment: production` 时指标端点必须开启鉴权（`metrics.auth_required: true`），这是启动校验的第四条底线。多副本部署时，限流和熔断状态应迁移到 Redis，业务账本应迁移到 PostgreSQL 或独立用量服务。
+生产环境设置 `GATEWAY_ENV=production`，必须配置管理员密钥、启用限流并保护已启用的指标端点。未配置管理员密钥时登录和管理接口返回 503。
 
 ## 可观测性
 
@@ -308,11 +299,12 @@ schema 迁移等可观测性基建已落地。当前已知边界：
 React 单页应用（`console/` 目录，独立 npm 包）。全部页面已就位：
 
 - 运行概览 / 调用日志 / 用量与成本（真实数据，specs/002）
-- 模型路由（链式卡片 + 熔断徽标，只读）
+- 模型路由展示候选顺序、权重与熔断状态，支持进入动态配置编辑。
 - Prompt 模板（全功能：新建 / 版本历史 / 激活回滚 / 归档 / 渲染预览）
-- 在线调试（SSE 流式对话；业务密钥仅存浏览器会话内存）
-- 模型对比（三目标并行）
-- 供应商 / 模型列表 / 系统设置（`/admin/config` 脱敏只读）
+- 在线调试支持多会话、System Prompt、模板、Temperature、Top P 和最大输出 Token，可切换 SSE 或 JSON。每轮可查看请求和响应，复制 cURL、Python 或 Java 示例。示例通过环境变量 `GATEWAY_API_KEY` 读取密钥，复制前请检查消息和模板变量。
+- 模型对比支持最多三个目标并行，独立展示结果和错误。按请求 ID 查询命中模型、费用和用量，端到端输出速度按输出 Token 除以总秒数计算。
+- 供应商、模型列表、系统设置可查看脱敏配置并进入动态配置。
+- 应用管理和 API 密钥支持业务接入、授权、轮换、费用追踪和停用。
 
 部署形态：**单镜像**（Dockerfile 两阶段：node 构建前端 → python 运行时），
 `docker compose up --build` 后访问 `http://localhost:8000/console/` 即完整控制台；
@@ -339,16 +331,52 @@ cd console && VITE_API_MODE=mock npm run dev
 按来源限速防爆破（`console.login_rate_per_minute`，默认 5 次/分钟）。既有
 `Authorization: Bearer` / `x-api-key` 管理接口调用方式不受影响（双通道并存）。
 
+### M5 应用与密钥管理
+
+新接口需要配置独立管理密钥。首次启动自动迁移至 SQLite v4，新增应用、托管密钥、配置版本和供应商加密凭据表，不改写历史用量。升级前请备份数据库，旧版程序会拒绝打开较高版本的库。
+
+1. 在「应用管理」新建应用，勾选允许访问的模型别名。空列表允许全部别名，含未来新增的别名。锁定目标仍受别名授权限制。
+2. 在「API 密钥」选择应用，签发密钥并立即保存。密钥仅在签发或轮换时展示，库中只存完整 SHA-256 摘要及用于关联账本的短指纹。托管密钥仅可访问模型列表、Chat 和 Responses。
+3. 停用可恢复，撤销不可恢复。直接轮换会立即撤销原密钥并沿用过期时间。需要无中断切换时，先另行签发，等调用方更新后再撤销旧密钥。
+4. 应用级令牌桶由该应用全部密钥共享，每分钟补充量与桶容量相同。网关原有限流仍单独生效。月预算按 UTC 自然月内保留的已入账费用计算，达到预算返回 429。未定价、账本缺失、保留期不足或并发在途请求均会影响实际费用控制。
+
+管理接口包括 `GET/POST /admin/apps`、`PUT /admin/apps/{id}`、`GET/POST /admin/keys` 和 `POST /admin/keys/{fingerprint}/{enable|disable|rotate|revoke}`。旧版 YAML 的 `api_keys` 仅供离线迁移使用。没有可用托管密钥时，匿名请求和无效业务密钥均返回 401。
+
+### M6 动态配置管理
+
+从「系统设置」或供应商、模型、路由页进入「动态配置」。修改后核对差异，填写变更说明并确认发布。发布时自动校验，也可以先单独校验。版本历史可载入旧版或当前部署文件的策略作为草稿，重新发布后产生新版本。发布仅作用于新请求，已开始的调用沿用原网关与价格表。
+
+- **初始化**　`GET /admin/config/runtime` 返回当前配置、版本和发布历史。版本 0 来自部署 YAML，按供应商和模型 ID 从已有路由补齐独立目录。未指定默认模型时优先选择可用的 `smart`，其次选择首个可用的聊天别名。单进程运行，重启自动恢复最新发布版本。管理身份和数据库路径仍在部署侧维护。精简后的版本 0 为空目录，恢复旧业务配置请选已发布版本。
+- **供应商**　可新增、编辑、停用和删除，删除前先清除关联路由与目录。控制台新增或变更的地址限公网 HTTPS，内网服务通过 YAML 配置。只有供应商名和地址均匹配部署配置时才能沿用部署凭据及自定义头。`POST /admin/config/discover` 使用草稿请求上游 `GET /v1/models`，可勾选批量导入。测试只验证目录接口，不发起生成请求。
+- **凭据**　使用控制台托管密钥前，为每个部署生成一次 Fernet 主密钥（Python 的 `cryptography.fernet.Fernet.generate_key().decode()`），通过环境变量 `GATEWAY_MASTER_KEY` 注入并重启。将主密钥与数据库分开安全备份，不要在重启时重新生成。供应商密钥加密后单独入库，历史版本仅保存引用。丢失主密钥会导致引用这些凭据的版本无法恢复。
+- **模型和路由**　模型目录支持手工维护接口、启停、能力及独立价格。同名模型优先使用供应商下的价格，缺省时沿用全局价。路由可拖动排序、配置权重、指定默认别名。Chat 和 Responses 请求省略 `model` 时仍按默认别名检查应用授权与接口兼容性。
+- **兼容性**　未限定能力时保持旧行为。显式声明后按流式、工具、视觉、结构化输出、Temperature 和 Top P 筛选候选。最大输出参数不得超过模型输出上限，未设上限时参考上下文窗口。未计算完整输入 Token 数。所有候选均不兼容时返回 422。
+- **校验和发布**　`POST /admin/config/validate` 检查配置、引用、应用授权和环境约束，不验证上游密钥有效性。`PUT /admin/config/runtime` 提交 `version`、`note`、`config` 及可选的 `secrets`。并发冲突返回 409，需重新加载合并。可用 `GET /admin/config/versions/{version}` 载入历史草稿，确认后重新发布以回滚。
+- **迁移配置**　`GET /admin/config/export` 导出当前发布配置（JSON，`gateway-config-1`），不含密钥。`POST /admin/config/import` 只加载草稿，托管凭据须重新填写，校验后再发布。
+- 这两组功能使用真实后端。纯前端 mock 模式未模拟管理写入。运行 `cd console && npm test` 时，若仓库已有 `.venv`，管理联调用例会自动启动独立网关、临时数据库和模拟上游。
+
+### 模型测试与快捷操作
+
+- 在「模型列表」单测或勾选后批量测试。管理员确认后，前端逐个调用 `POST /admin/config/test-model`，传入当前版本、供应商和模型 ID。仅允许已发布且启用的模型。每个模型仅发送一次固定的非流式请求，双接口优先 Chat，仅支持 Responses 时使用 Responses。测试要求返回非空文本，输出上限最多 32 Token。推理模型可能耗尽额度而没有文本，需在调试页复核。
+- 测试可能产生真实费用，按管理员指纹写入调用日志，点击耗时查看详情。不重试、不切换供应商，不影响熔断状态。停止批量测试会取消后续请求，已发出的请求仍可能计费。
+- 「调试」打开新会话并锁定具体 Chat 目标，沿用业务密钥及其授权。「编辑」定位到对应供应商并将所选模型置顶。启停、设为默认和批量定价均需确认并发布新版本。停用后保留路由，默认别名必须有可用目标。设为默认优先复用独立别名，没有时可新建同名独立路由。
+- 勾选「仅看未定价」可筛选既无独立价格又无全局价格的模型。批量定价会覆盖所选模型的独立价格，缓存输入留空时沿用输入价格。未定价按零费用入账，补价不回算历史费用。
+- 「模型路由」从最近 100 条网关记录中展示每个别名的最近成功命中与最近一次故障切换，展开可查看尝试顺序、耗时与失败原因，完整记录见调用日志。
+- 「动态配置」可将通过校验的草稿保存至当前标签页，刷新后手动恢复。新密钥不写入草稿，恢复后需重新填写。已发布版本发生变化时禁止直接恢复旧草稿。动态配置发布成功或退出登录时清除草稿。
+
 ### 控制台相关边界
 
 - 会话存于网关进程内存：重启即全员登出（重新登录即可）；多副本部署需迁
   Redis（与限流/熔断同边界）
-- 趋势图与桑基图流量带基于最近 1000 条原始记录的客户端采样分桶/归组，
-  为近似值（聚合端点无时间桶维度，待真实需求出现再扩展）
-- 桑基图维度为「调用方指纹 → 模型别名 → 供应商」；「应用」实体依赖尚不
-  存在的应用管理 API
+- 趋势图和桑基图通过 `GET /admin/usage/analytics` 统计所选窗口内的全部账本记录。
+  `since` 含起点，`until` 不含终点，`bucket_hours` 为 1 至 24 的整数，最多返回 744 个桶。
+  总耗时和流式首包耗时（TTFT）按最近秩计算 P50、P95、P99。流式生成速度按有输出用量且首包后耗时为正的成功请求估算，用输出 Token 总数除以首包后总秒数。
+- 供应商成功率、超时率和转移率按尝试次数计算。下一次尝试换供应商计一次转移，同供应商重试不计转移。
+  请求切换比例按发生过转移的请求数除以有轨迹的请求数计算。旧记录缺少尝试轨迹时仅参与请求总量、流向和已有耗时等统计。
+- 在线调试按标签页保存草稿、参数、会话和报文，退出登录或检测到会话失效时清除。每次发送最多附带此前 9 轮成功对话。浏览器存储不可用或超出限额时页面会提示。
+- 桑基图按调用方指纹、模型别名和最终供应商展示。应用管理按关联密钥指纹汇总月用量，保留轮换和撤销前的记录。
 - 在线调试与模型对比的业务密钥仅存浏览器 sessionStorage（标签页会话）；
-  管理会话 Cookie 可通过业务端点鉴权（控制台管理 Prompt 的通道），会话指纹入账
+  管理员会话可查看模型目录、管理 Prompt 和读取流式检查点，无法替代调用 Chat 或 Responses 所需的业务密钥。
 - 归档模板不可逆：列表消失、按 ID 可查、建版本与激活被拒、请求引用按
   不存在处理（错误信息含归档提示）；恢复手段是新建同内容模板
 - 镜像内前后端同源构建（同一构建上下文），无独立前端版本号

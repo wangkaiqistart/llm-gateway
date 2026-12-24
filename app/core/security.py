@@ -18,6 +18,7 @@ import hmac
 from fastapi import Header, Request
 
 from app.core.errors import GatewayError
+from app.services.access import managed_identity
 
 
 # 把 API Key（或客户端 IP）转成 16 位十六进制指纹。
@@ -31,54 +32,39 @@ def key_fingerprint(value: str | None) -> str:
     return hashlib.sha256(value.encode()).hexdigest()[:16]
 
 
-# FastAPI 依赖函数：校验请求携带的 API Key。
-# 参数：
-#   request       当前请求，用来读取 app.state.config 里配置的合法 Key 列表和客户端地址
-#   authorization 请求头 Authorization 的值；FastAPI 根据参数名自动读取对应请求头
-#   x_api_key     请求头 x-api-key 的值；FastAPI 会自动把参数名里的下划线转成连字符
-# 返回值：调用方身份指纹（字符串）
-# 可能抛出：GatewayError（401，invalid_api_key），表示缺少 Key 或 Key 不正确
+def supplied_key(authorization: str | None, x_api_key: str | None) -> str | None:
+    if authorization and authorization.lower().startswith("bearer "):
+        return authorization[7:].strip()
+    return x_api_key
+
+
 async def authenticate(
     request: Request,
     authorization: str | None = Header(default=None),
     x_api_key: str | None = Header(default=None),
 ) -> str:
-    # 取出配置中所有非空的合法 Key（SecretStr 需要 get_secret_value() 才能拿到明文），
-    # 过滤掉空串，避免 ${ENV:-} 展开成空值时被当成一个“空密码”放行
-    configured = [
-        item.get_secret_value() for item in request.app.state.config.api_keys if item.get_secret_value()
-    ]
-    # 没有配置任何 Key 时，表示网关不开启鉴权（适合本地开发）。
-    # 这时用客户端 IP 的指纹作为身份，限流仍能按来源 IP 区分。
-    if not configured:
-        return key_fingerprint(request.client.host if request.client else None)
-
-    # 默认取 x-api-key；如果同时带了 Bearer 形式的 Authorization 头，以 Authorization 为准
-    supplied = x_api_key
-    # lower() 让 "Bearer" / "bearer" 大小写都能识别；[7:] 去掉 "bearer " 这 7 个字符
-    if authorization and authorization.lower().startswith("bearer "):
-        supplied = authorization[7:].strip()
-
-    # 管理会话 Cookie 通道（specs/003）：业务 Key 不匹配时，若请求携带有效的
-    # 管理会话（gw_admin_session），以管理员会话身份通过业务鉴权——
-    # 控制台的 Prompt 模板管理页需要读写 /v1/prompts（业务 Key 与管理 Key
-    # 是两套体系，管理员不该为了用控制台再配一份业务 Key）。
-    # 会话指纹进入用量记录，与普通调用方同口径可追溯。
-    if not supplied or not any(hmac.compare_digest(supplied, candidate) for candidate in configured):
-        store = getattr(request.app.state, "session_store", None)
-        if store is not None:
-            session_cookie = request.cookies.get("gw_admin_session")
-            if session_cookie:
-                fingerprint = store.validate(session_cookie)
-                if fingerprint is not None:
-                    return fingerprint
-        raise GatewayError(
-            "Invalid or missing API key",
-            status_code=401,
-            error_type="authentication_error",
-            code="invalid_api_key",
-        )
-    return key_fingerprint(supplied)
+    """业务调用一律验证托管密钥，控制台会话只用于读取目录和管理模板。"""
+    key = supplied_key(authorization, x_api_key)
+    path = request.url.path
+    if path.startswith(("/v1/prompts", "/v1/streams/")):
+        if not key or any(
+            hmac.compare_digest(key, k.get_secret_value()) for k in request.app.state.config.admin_api_keys
+        ):
+            return await authenticate_admin(request, authorization, x_api_key)
+    if key:
+        return await managed_identity(request, key)
+    if path == "/v1/models" and not authorization and x_api_key is None:
+        cookie = request.cookies.get("gw_admin_session")
+        if cookie:
+            identity = request.app.state.session_store.validate(cookie)
+            if identity:
+                return identity
+    raise GatewayError(
+        "Invalid or missing API key",
+        status_code=401,
+        error_type="authentication_error",
+        code="invalid_api_key",
+    )
 
 
 async def authenticate_admin(
@@ -86,52 +72,28 @@ async def authenticate_admin(
     authorization: str | None = Header(default=None),
     x_api_key: str | None = Header(default=None),
 ) -> str:
-    """Authenticate administrative endpoints with a separate key set.
-
-    双通道（specs/002 R-8 顺序）：header（Bearer / x-api-key，脚本与监控通道，
-    零破坏）优先；header 缺失时凭 Cookie gw_admin_session 走内存会话校验
-    （浏览器通道，见 app/core/session.py）。
-    """
     configured = [
-        item.get_secret_value()
-        for item in request.app.state.config.admin_api_keys
-        if item.get_secret_value()
+        k.get_secret_value() for k in request.app.state.config.admin_api_keys if k.get_secret_value()
     ]
-    supplied = x_api_key
-    if authorization and authorization.lower().startswith("bearer "):
-        supplied = authorization[7:].strip()
-    if supplied and any(hmac.compare_digest(supplied, candidate) for candidate in configured):
-        return key_fingerprint(supplied)
-
-    # ── Cookie 会话通道（specs/002-console-react FR-005）──────────────
-    # header 无效或缺失时尝试会话 Cookie；会话校验通过返回该会话
-    # 关联的指纹（登录密钥的指纹）。store 不存在时（旧调用形态）跳过，
-    # 保持既有行为——空 admin_api_keys 的开发模式分支在下方原样保留
-    store = getattr(request.app.state, "session_store", None)
-    if store is not None and not configured:
-        # 开发模式且无管理密钥：沿用下方既有放行/503 逻辑
-        pass
-    elif store is not None:
-        session_cookie = request.cookies.get("gw_admin_session")
-        if session_cookie:
-            fingerprint = store.validate(session_cookie)
-            if fingerprint is not None:
-                return fingerprint
-
     if not configured:
-        if request.app.state.config.environment == "production":
-            raise GatewayError(
-                "Admin API is not configured",
-                status_code=503,
-                error_type="configuration_error",
-                code="admin_auth_not_configured",
-            )
-        return await authenticate(request, authorization, x_api_key)
-    if not supplied or not any(hmac.compare_digest(supplied, candidate) for candidate in configured):
         raise GatewayError(
-            "Invalid or missing admin API key",
-            status_code=401,
-            error_type="authentication_error",
-            code="invalid_admin_api_key",
+            "请先配置管理员密钥",
+            status_code=503,
+            error_type="configuration_error",
+            code="admin_auth_not_configured",
         )
-    return key_fingerprint(supplied)
+    key = supplied_key(authorization, x_api_key)
+    if key and any(hmac.compare_digest(key, candidate) for candidate in configured):
+        return key_fingerprint(key)
+    if authorization is None and x_api_key is None:
+        cookie = request.cookies.get("gw_admin_session")
+        if cookie:
+            identity = request.app.state.session_store.validate(cookie)
+            if identity:
+                return identity
+    raise GatewayError(
+        "Invalid or missing admin API key",
+        status_code=401,
+        error_type="authentication_error",
+        code="invalid_admin_api_key",
+    )

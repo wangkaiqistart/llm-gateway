@@ -25,3 +25,7 @@ __pycache__/
 .jbeval/
 output/
 tmp/
+
+# 控制台浏览器测试
+console/test-results/
+console/playwright-report/

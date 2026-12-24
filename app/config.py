@@ -174,6 +174,8 @@ class ProviderConfig(BaseModel):
     connect_timeout_seconds: float = Field(default=10, gt=0)
     # 额外附加的请求头，例如某些供应商要求的组织 ID、自定义鉴权头
     extra_headers: dict[str, str] = Field(default_factory=dict)
+    # 由控制台新建或更改地址的外部连接，在建立连接前进行地址检查。
+    public_only: bool = False
 
     # mode="after" 表示在字段全部校验完成后执行，此时 self 已是完整对象，可以直接修改字段
     @model_validator(mode="after")
@@ -223,6 +225,20 @@ class PriceConfig(BaseModel):
     cached_input_per_million: float | None = Field(default=None, ge=0)
 
 
+class CatalogModel(BaseModel):
+    """按供应商和上游模型 ID 独立管理。未标注能力时保持原有透传行为。"""
+
+    model_config = ConfigDict(extra="forbid")
+    enabled: bool = True
+    api: Literal["chat", "responses", "both"] = "both"
+    capabilities: set[
+        Literal["stream", "tools", "vision", "structured", "temperature", "top_p"]
+    ] | None = None
+    context_window: int | None = Field(default=None, ge=1)
+    max_output_tokens: int | None = Field(default=None, ge=1)
+    price: PriceConfig | None = None
+
+
 # 网关总配置：对应整个 gateway.yaml 文件的顶层结构。
 # 子配置都用 default_factory 生成默认实例，YAML 里不写对应段落时会自动使用默认值。
 class GatewayConfig(BaseModel):
@@ -230,7 +246,7 @@ class GatewayConfig(BaseModel):
     # 服务名，会出现在就绪检查接口 /readyz 的返回中，便于区分多个部署实例
     service_name: str = "llm-gateway"
     environment: Literal["development", "test", "staging", "production"] = "development"
-    # 允许访问网关的客户端 API Key 列表；为空表示不开启鉴权（只建议本地开发时这样用）
+    # 旧版业务密钥仅用于离线迁移，运行时鉴权只读取托管密钥表。
     api_keys: list[SecretStr] = Field(default_factory=list)
     admin_api_keys: list[SecretStr] = Field(default_factory=list)
     # SQLite 数据库文件路径；相对路径以配置文件所在目录为基准（见 load_config）
@@ -244,12 +260,14 @@ class GatewayConfig(BaseModel):
     metrics: MetricsConfig = Field(default_factory=MetricsConfig)
     retention: RetentionConfig = Field(default_factory=RetentionConfig)
     console: ConsoleConfig = Field(default_factory=ConsoleConfig)
-    # 供应商字典：键是供应商名称（在 routes 中引用），值是连接配置。必填。
-    providers: dict[str, ProviderConfig]
-    # 模型别名字典：键是对外暴露的模型名，值是该别名的路由配置。必填。
-    models: dict[str, ModelRouteConfig]
+    # 供应商字典：键是供应商名称（在 routes 中引用），值是连接配置。首次启动可留空。
+    providers: dict[str, ProviderConfig] = Field(default_factory=dict)
+    # 模型别名字典：键是对外暴露的模型名，值是该别名的路由配置。首次启动可留空。
+    models: dict[str, ModelRouteConfig] = Field(default_factory=dict)
     # 价格表：键是上游真实模型名（RouteTarget.model），不是对外别名；没配价格的模型成本记为 0
     pricing: dict[str, PriceConfig] = Field(default_factory=dict)
+    catalog: dict[str, dict[str, CatalogModel]] = Field(default_factory=dict)
+    default_model: str | None = None
 
     # 跨字段校验：所有路由引用的供应商都必须在 providers 中定义过。
     # 单个字段的校验发现不了这类“引用不存在”的错误，所以要在整个模型校验完成后（mode="after"）检查。
@@ -267,8 +285,6 @@ class GatewayConfig(BaseModel):
             # sorted 让报错信息顺序固定，方便阅读和测试断言
             raise ValueError(f"Routes reference unknown providers: {sorted(unknown)}")
         if self.environment == "production":
-            if not any(key.get_secret_value() for key in self.api_keys):
-                raise ValueError("Production requires at least one non-empty api_keys value")
             if not any(key.get_secret_value() for key in self.admin_api_keys):
                 raise ValueError("Production requires at least one non-empty admin_api_keys value")
             if not self.rate_limit.enabled:

@@ -63,3 +63,40 @@ async def test_config_cookie_channel(tmp_path):
         await client.post("/admin/session", json={"key": ADMIN_KEY})
         res = await client.get("/admin/config")
         assert res.status_code == 200
+
+
+async def test_provider_catalog_checks_configured_models_only(tmp_path):
+    config = _config(tmp_path / "gateway.db")
+    config.providers["fallback"].enabled = False
+    calls = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request.url.path)
+        assert request.headers["authorization"] == "Bearer upstream-a"
+        return httpx.Response(200, json={"data": [{"id": "unrelated-model"}]})
+
+    headers = {"Authorization": f"Bearer {ADMIN_KEY}"}
+    async with gateway_client(config, handler) as client:
+        path = "/admin/providers/primary/check"
+        assert (await client.get(path)).status_code == 401
+        assert (await client.get("/admin/providers/fallback/check", headers=headers)).status_code == 404
+        response = await client.get(path, headers=headers)
+        assert response.json() == {"listed": [], "missing": ["primary-model"]}
+        assert calls == ["/v1/models"]
+
+
+async def test_catalog_timeout_and_upstream_401_are_not_session_errors(tmp_path):
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "primary.test":
+            raise httpx.ConnectTimeout("timeout")
+        return httpx.Response(401, text="private response")
+
+    async with gateway_client(_config(tmp_path / "test.db"), handler) as client:
+        headers = {"Authorization": f"Bearer {ADMIN_KEY}"}
+        timeout = await client.get("/admin/providers/primary/check", headers=headers)
+        assert timeout.status_code == 504
+        assert "超时" in timeout.json()["error"]["message"]
+        auth = await client.get("/admin/providers/fallback/check", headers=headers)
+        assert auth.status_code == 502
+        assert "401" in auth.json()["error"]["message"]
+        assert "private response" not in auth.text

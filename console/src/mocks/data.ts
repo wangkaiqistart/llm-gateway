@@ -191,8 +191,8 @@ export function mockArchive(id: string): void {
   for (const p of all) p.archived = true
 }
 
-export function mockRender(id: string, variables: Record<string, string>): { id: string; version: number; role: string; content: string } {
-  const active = promptStore.filter((p) => p.id === id && !p.archived).sort((a, b) => b.version - a.version)[0]
+export function mockRender(id: string, variables: Record<string, string>, version?: number): { id: string; version: number; role: string; content: string } {
+  const active = promptStore.find(p => p.id === id && !p.archived && (version == null ? p.is_active : p.version === version))
   if (!active) throw new ApiErrorMock(404, `Prompt '${id}' was not found`, 'prompt_not_found')
   let out = active.content
   for (const m of active.content.matchAll(/\{\{\s*([a-zA-Z_][a-zA-Z0-9_]*)\s*\}\}/g)) {

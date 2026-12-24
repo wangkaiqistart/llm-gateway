@@ -27,3 +27,7 @@ export function fetchSummary(
   if (range?.until) params.set('until', range.until)
   return api<UsageSummary>(`/admin/usage/summary?${params}`)
 }
+
+export function fetchLogPage(params: URLSearchParams, signal?: AbortSignal) {
+  return api<{ data: UsageEvent[] }>(`/admin/usage?${params}`, { signal })
+}

@@ -1,0 +1,143 @@
+.mobileBar,
+.mobileClose {
+  display: none;
+}
+.planned {
+  margin-left: auto;
+  font-size: 11px;
+}
+.queryMessage {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 24px;
+  color: var(--gray);
+}
+.pagination {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 12px;
+  padding: 16px;
+}
+.filterbar .search {
+  padding: 0;
+  background: none;
+  border: 0;
+  height: auto;
+  max-width: 100%;
+}
+.filterbar .search input {
+  width: 100%;
+}
+.dash {
+  grid-template-columns: minmax(0, 1fr);
+}
+.dash .lower {
+  align-items: stretch;
+}
+.tag.good {
+  color: var(--green);
+  background: #e7f7f0;
+}
+.tag.warn {
+  color: var(--orange);
+  background: #fff4e4;
+}
+.tag.bad {
+  color: var(--red);
+  background: #fff0ef;
+}
+.flowScroll {
+  max-height: 500px;
+  overflow: auto;
+}
+.ribbons {
+  --middle: 48%;
+  min-width: 288px;
+}
+.node > span {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.node.r > span {
+  padding: 0 8px;
+}
+@media (max-width: 900px) {
+  .mobileBar {
+    display: flex;
+    justify-content: flex-start;
+    gap: 12px;
+  }
+  .mobileClose {
+    display: inline-flex;
+    margin-left: auto;
+    min-width: 32px;
+    height: 36px;
+  }
+  aside.expanded {
+    display: flex;
+  }
+  .navBackdrop {
+    position: fixed;
+    inset: 0;
+    background: #141f3440;
+    z-index: 5;
+  }
+  body:has(.navBackdrop) {
+    overflow: hidden;
+  }
+  .lower {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+@media (max-width: 720px) {
+  .ribbons {
+    --middle: 45%;
+  }
+  .node.r small {
+    display: block;
+  }
+  .filterbar .search {
+    width: 100%;
+  }
+  .filterbar input[type='search'] {
+    max-width: none;
+  }
+  .metrics {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+.performanceStats {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(230px, 100%), 1fr));
+  gap: 20px;
+  padding: 4px 24px 22px;
+  color: var(--gray);
+  font-size: 12px;
+}
+.performanceStats strong {
+  display: block;
+  margin-top: 6px;
+  color: var(--ink);
+  font-size: 16px;
+}
+.attemptBar {
+  height: 7px;
+  background: var(--wash);
+  border-radius: 5px;
+  overflow: hidden;
+  margin: 6px 0;
+}
+.attemptBar span {
+  display: block;
+  height: 100%;
+  min-width: 2px;
+  background: var(--orange);
+  border-radius: 5px;
+}
+.attemptBar span.ok {
+  background: var(--green);
+}

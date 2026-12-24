@@ -36,6 +36,7 @@ from app.main import create_app
 def make_config(database: Path, **overrides: Any) -> GatewayConfig:
     raw: dict[str, Any] = {
         "api_keys": ["test-key"],
+        "admin_api_keys": ["test-admin"],
         "database_url": str(database),
         "structured_output_retries": 1,
         "retry": {"max_attempts_per_route": 2, "base_delay_seconds": 0, "max_delay_seconds": 0},
@@ -81,6 +82,13 @@ async def gateway_client(
     # 手动触发应用的 lifespan：ASGITransport 不会自动执行启动 / 关闭钩子，
     # 不这样做的话，数据库不会建表，app.state 上也不会有各个组件
     async with app.router.lifespan_context(app):
+        import aiosqlite
+
+        from app.migrate_config import import_keys
+
+        async with aiosqlite.connect(config.database_url) as db:
+            await import_keys(db, config)
+            await db.commit()
         # ASGITransport：让 httpx 客户端直接调用 ASGI 应用；base_url 只是占位，不会真的解析这个域名
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(transport=transport, base_url="http://gateway.test") as client:

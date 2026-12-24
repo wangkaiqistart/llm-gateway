@@ -7,14 +7,14 @@
 export const sessionKey = ['session'] as const
 
 /** 用量原始记录（GET /admin/usage） */
-export const usageRecentKey = (filters: { since?: string; until?: string }) =>
-  ['usage', 'recent', filters] as const
+export const usageRecentKey = (period: string) =>
+  ['usage', 'recent', period] as const
 
 /** 用量聚合（GET /admin/usage/summary） */
 export const usageSummaryKey = (
   groupBy: 'model' | 'provider' | 'caller',
-  filters: { since?: string; until?: string },
-) => ['usage', 'summary', groupBy, filters] as const
+  period: string,
+) => ['usage', 'summary', groupBy, period] as const
 
 /** 路由与熔断状态（GET /admin/routes） */
 export const routesStatusKey = ['routes', 'status'] as const
@@ -25,3 +25,7 @@ export const promptsKey = ['prompts'] as const
 /** 渲染预览（独立 key——不在 prompts 失效范围，避免预览抖动） */
 export const promptPreviewKey = (id: string, version: number | undefined, vars: string) =>
   ['prompts', 'preview', id, version ?? null, vars] as const
+
+export const logPageKey = (filters: URLSearchParams) => ['usage', 'logs', filters.toString()] as const
+
+export const analyticsKey = (period: string) => ['usage', 'analytics', period] as const

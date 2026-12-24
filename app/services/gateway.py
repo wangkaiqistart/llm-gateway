@@ -60,6 +60,22 @@ from app.services.usage import UsageEvent, UsageRepository, usage_from_payload
 logger = logging.getLogger(__name__)
 
 
+def _record_attempt(
+    event: UsageEvent, target: RouteTarget, started: float, error: UpstreamError | None = None,
+    *, cancelled: bool = False,
+) -> None:
+    # 只保留排障字段，避免将上游原始响应或请求正文写入轨迹。
+    if event.metadata is None:
+        event.metadata = {}
+    event.metadata.setdefault("attempts", []).append({
+        "provider": target.provider,
+        "model": target.model,
+        "elapsed_ms": round((time.perf_counter() - started) * 1000, 2),
+        "result": "cancelled" if cancelled else error.reason if error else "success",
+        "http_status": error.upstream_status if error else None,
+    })
+
+
 class GatewayService:
     # 依赖的各个组件都通过构造函数传入（依赖注入），测试时可以替换成假对象。
     # 整个应用只创建一个 GatewayService 实例（见 app/main.py 的 lifespan）。
@@ -226,7 +242,7 @@ class GatewayService:
                 result: dict[str, Any] | None = None
                 selected: RouteTarget | None = None
                 # 每一轮都重新获取候选路由：熔断状态可能已经变化，轮询计数器也会前进
-                candidates = self.router.candidates(requested_model, api)
+                candidates = self.router.candidates(requested_model, api, working_body)
                 # 中层循环：按顺序尝试每条路由（故障转移）
                 for route_index, target in enumerate(candidates):
                     selected = target
@@ -234,6 +250,7 @@ class GatewayService:
                     upstream_body = {**working_body, "model": target.model, "stream": False}
                     # 内层循环：同一路由的重试
                     for attempt in range(self.config.retry.max_attempts_per_route):
+                        attempt_started = time.perf_counter()
                         try:
                             result = await self.upstream.request_json(
                                 target.provider,
@@ -242,6 +259,7 @@ class GatewayService:
                                 request_id,
                             )
                             # 成功：重置该供应商的熔断计数
+                            _record_attempt(event, target, attempt_started)
                             self.router.record_success(target.provider)
                             # Token 用累加（+=）而不是赋值：结构化输出修复会多次调用上游，
                             # 每一次调用都真实消耗了 Token，都要计入成本
@@ -249,8 +267,14 @@ class GatewayService:
                             event.input_tokens += input_tokens
                             event.output_tokens += output_tokens
                             event.cached_tokens += cached_tokens
+                            # 修复请求可能切换供应商，每次按实际目标计费。
+                            event.cost_usd += self.usage.calculate_cost(
+                                target.model, input_tokens, output_tokens, cached_tokens,
+                                provider=target.provider,
+                            )
                             break
                         except UpstreamError as exc:
+                            _record_attempt(event, target, attempt_started, exc)
                             last_error = exc
                             # 每次失败都计入熔断统计（包括重试中的失败）
                             self.router.record_failure(target.provider)
@@ -326,11 +350,7 @@ class GatewayService:
         finally:
             # 无论成功、失败还是出现未预料的异常都会执行：保证每个请求都有用量记录
             event.latency_ms = round((time.perf_counter() - started) * 1000, 3)
-            # 只有知道用的是哪个上游模型，才能查价格算成本
-            if event.upstream_model:
-                event.cost_usd = self.usage.calculate_cost(
-                    event.upstream_model, event.input_tokens, event.output_tokens, event.cached_tokens
-                )
+            event.cost_usd = round(event.cost_usd, 10)
             # 指标：请求级收尾（计数 + 延迟直方图；流式场景无 TTFT，非流式才有 first_token）
             self._report_request_metrics(api, event, event.latency_ms)
             await self._record_usage_safely(event)
@@ -371,6 +391,8 @@ class GatewayService:
         )
 
         # 内部异步生成器：每 yield 一次，就向客户端发送一块字节。
+        # 在 SSE 响应头送出前返回参数错误，预检不消耗轮询序号。
+        self.router.candidates(requested_model, api, body, preview=True)
         # 它是闭包，可以直接使用外层的 event、body、request_id 等变量。
         # 注意：stream() 返回时这里的代码还没开始执行，要等 StreamingResponse 开始迭代时才运行，
         # 所以路由错误（如别名不存在）也只能在这里以 SSE 错误事件的形式返回，此时 HTTP 状态码已经是 200。
@@ -386,11 +408,12 @@ class GatewayService:
             # 上次检查点落盘的时间
             last_checkpoint_flush = started
             try:
-                candidates = self.router.candidates(requested_model, api)
+                candidates = self.router.candidates(requested_model, api, body)
                 # 与 call_json 相同的两层循环：外层故障转移，内层同一路由重试
                 for route_index, target in enumerate(candidates):
                     upstream_body = {**body, "model": target.model, "stream": True}
                     for attempt in range(self.config.retry.max_attempts_per_route):
+                        attempt_started = time.perf_counter()
                         # 先置为 None，finally 中据此判断是否需要关闭连接
                         opened = None
                         try:
@@ -420,6 +443,7 @@ class GatewayService:
                                 # 客户端已断开：立即停止读取，return 后 finally 会关闭上游连接，
                                 # 上游随之停止生成，不再浪费 Token。499 表示客户端主动关闭了连接
                                 if await client_request.is_disconnected():
+                                    _record_attempt(event, target, attempt_started, cancelled=True)
                                     event.status = "cancelled"
                                     event.status_code = 499
                                     return
@@ -466,9 +490,13 @@ class GatewayService:
                                 # 透明转发：把上游的原始字节原封不动地发给客户端，不做任何改写
                                 yield chunk
                             # 上游流正常结束
+                            _record_attempt(event, target, attempt_started)
                             self.router.record_success(target.provider)
                             completed = True
                             return
+                        except asyncio.CancelledError:
+                            _record_attempt(event, target, attempt_started, cancelled=True)
+                            raise
                         except (UpstreamError, httpx.HTTPError) as exc:
                             # 统一转成 UpstreamError。读取流的过程中发生的 httpx 异常（如连接中断）
                             # 只有在还没向客户端发出数据时才可以重试
@@ -478,7 +506,13 @@ class GatewayService:
                                 upstream_error = UpstreamError(
                                     f"{target.provider}: stream interrupted: {type(exc).__name__}",
                                     retryable=not emitted,
+                                    reason=(
+                                        "timeout"
+                                        if isinstance(exc, httpx.TimeoutException)
+                                        else "interrupted"
+                                    ),
                                 )
+                            _record_attempt(event, target, attempt_started, upstream_error)
                             last_error = upstream_error
                             self.router.record_failure(target.provider)
                             # 指标：上游错误按可重试性分类计数（流式读流阶段的错误
@@ -552,7 +586,8 @@ class GatewayService:
                 self._report_request_metrics(api, event, event.latency_ms)
                 if event.upstream_model:
                     event.cost_usd = self.usage.calculate_cost(
-                        event.upstream_model, event.input_tokens, event.output_tokens, event.cached_tokens
+                        event.upstream_model, event.input_tokens, event.output_tokens, event.cached_tokens,
+                        provider=event.provider,
                     )
                 # 最后再保存一次检查点，把状态从 streaming 更新为最终状态，并写入最后一段文本
                 if self.config.stream_checkpoint.enabled:

@@ -568,6 +568,20 @@ async def test_usage_summary_performance_100k_rows(tmp_path: Path):
         # SC-004：秒级返回（留了 10s 上限，本地实测通常远低于此）
         assert elapsed < 10, f"summary took {elapsed:.1f}s for 100k rows"
 
+        analytics = await client.get(
+            "/admin/usage/analytics", headers=ADMIN_AUTH,
+            params={"since": base.isoformat(), "until": now.isoformat(), "bucket_hours": 6},
+        )
+        assert analytics.status_code == 200
+        assert sum(b["requests"] for b in analytics.json()["buckets"]) == 100_000
+        assert sum(f["requests"] for f in analytics.json()["flows"]) == 100_000
+
+        # 最早的请求不在最近 1000 条中，按请求 ID 仍应能检索到。
+        result = await client.get(
+            "/admin/usage", headers=ADMIN_AUTH, params={"limit": 51, "q": "req_perf_0"}
+        )
+        assert [r["request_id"] for r in result.json()["data"]] == ["req_perf_0"]
+
 
 # ----------------------------------------------------------------------------
 # US4：数据保留与后台清理
@@ -627,7 +641,7 @@ async def test_retention_cleanup_deletes_expired_rows(tmp_path: Path):
 
         # 过期检查点被删：查询返回 404（注意 /v1/streams 走业务鉴权而非管理鉴权）
         checkpoint = await client.get(
-            "/v1/streams/req_cp_expired/checkpoint", headers=AUTH
+            "/v1/streams/req_cp_expired/checkpoint", headers=ADMIN_AUTH
         )
         assert checkpoint.status_code == 404
 
@@ -653,3 +667,91 @@ def test_retention_config_rejects_invalid_values():
     ):
         with pytest.raises(ValueError):
             GatewayConfig.model_validate({**base, "retention": bad})
+
+
+async def test_log_filters_before_pagination(tmp_path: Path):
+    db = tmp_path / "gateway.db"
+    config = make_config(db, admin_api_keys=["admin-key"])
+    async with gateway_client(config, lambda _: _chat_response()) as client:
+        for rid in ("old_1", "old_2", "oldX3", "new"):
+            await _seed_usage(str(db), request_id=rid, created_at="2026-01-01T00:00:00+00:00")
+        params = dict(limit=1, q="OLD_", status="success", caller="caller-a",
+                      model="smart", provider="primary")
+        for offset, expected in enumerate([["old_2"], ["old_1"], []]):
+            result = await client.get("/admin/usage", headers=ADMIN_AUTH, params={**params, "offset": offset})
+            assert [r["request_id"] for r in result.json()["data"]] == expected
+        for rid, expected in (("old_1", ["old_1"]), ("old_", [])):
+            result = await client.get("/admin/usage", headers=ADMIN_AUTH, params={"request_id": rid})
+            assert [r["request_id"] for r in result.json()["data"]] == expected
+        for key in ("status", "caller", "model", "provider"):
+            result = await client.get("/admin/usage", headers=ADMIN_AUTH, params={**params, key: "other"})
+            assert result.json()["data"] == []
+
+
+@pytest.mark.asyncio
+async def test_analytics_window_and_attempts(tmp_path: Path):
+    db = tmp_path / "gateway.db"
+    config = make_config(db, admin_api_keys=["admin-key"])
+    async with gateway_client(config, lambda _: _chat_response()) as client:
+        endpoint = "/admin/usage/analytics"
+        params = {"since": "2026-01-01T08:00:00+08:00", "until": "2026-01-01T03:00:00Z"}
+        assert (await client.get(endpoint, params=params)).status_code == 401
+        for change in [{"bucket_hours": 0}, {"until": "2027-01-01T00:00:00Z"}, {"since": params["until"]}]:
+            res = await client.get(endpoint, params={**params, **change}, headers=ADMIN_AUTH)
+            assert res.status_code == 422
+        await _seed_usage(
+            str(db), created_at="2026-01-01T00:00:00+00:00", stream=True, first_token_ms=50,
+            latency_ms=1050, metadata={"attempts": [
+                {"provider": "a", "result": "timeout"}, {"provider": "a", "result": "network"},
+                {"provider": "primary", "result": "success"},
+            ]},
+        )
+        await _seed_usage(str(db), created_at="2026-01-01T00:30:00+00:00")
+        await _seed_usage(
+            str(db), created_at="2026-01-01T02:00:00+00:00", stream=True, first_token_ms=10,
+            latency_ms=200, status="error", metadata={"attempts": [{"provider": "a", "result": "http"}]},
+        )
+        await _seed_usage(str(db), created_at="2026-01-01T03:00:00+00:00")
+        res = await client.get(endpoint, params=params, headers=ADMIN_AUTH)
+        assert res.status_code == 200
+        data = res.json()
+        assert [b["requests"] for b in data["buckets"]] == [2, 0, 1]
+        assert data["buckets"][0]["tokens"] == 300
+        assert data["buckets"][0]["cost"] == 0.0004
+        assert data["flows"] == [dict(api_key_hash="caller-a", requested_model="smart",
+                                      provider="primary", requests=3)]
+        assert data["latency"] == {"p50": 200, "p95": 1050, "p99": 1050}
+        assert data["ttft"] == {"p50": 10, "p95": 50, "p99": 50}
+        assert data["tokens_per_second"] == 50
+        assert (data["traced"], data["switched"]) == (2, 1)
+        assert data["providers"] == [
+            dict(name="a", attempts=3, success=0, timeout=1, switches=1),
+            dict(name="primary", attempts=1, success=1, timeout=0, switches=0),
+        ]
+
+
+@pytest.mark.parametrize("error_class,expected", [(httpx.ReadTimeout, 1), (httpx.ReadError, 0)])
+async def test_stream_timeout_rate_after_first_chunk(tmp_path: Path, error_class, expected: int):
+    class BrokenStream(httpx.AsyncByteStream):
+        async def __aiter__(self) -> AsyncIterator[bytes]:
+            yield b'data: {"choices":[{"delta":{"content":"partial"}}]}\n\n'
+            raise error_class("read failed")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, stream=BrokenStream(), headers={"content-type": "text/event-stream"})
+
+    config = make_config(tmp_path / "gateway.db", admin_api_keys=["admin-key"])
+    async with gateway_client(config, handler) as client:
+        start = datetime.now(timezone.utc)
+        res = await client.post(
+            "/v1/chat/completions", headers=AUTH,
+            json={"model": "smart", "messages": [{"role": "user", "content": "hi"}], "stream": True},
+        )
+        assert "partial" in res.text and "error" in res.text
+        result = await client.get(
+            "/admin/usage/analytics", headers=ADMIN_AUTH,
+            params={"since": start.isoformat(), "until": datetime.now(timezone.utc).isoformat()},
+        )
+        assert result.json()["providers"] == [
+            dict(name="primary", attempts=1, success=0, timeout=expected, switches=0)
+        ]

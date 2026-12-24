@@ -23,6 +23,7 @@ import httpx
 
 from app.config import GatewayConfig, ProviderConfig
 from app.core.errors import UpstreamError
+from app.services.providers import destination
 
 
 # 已建立的上游流式连接。
@@ -74,6 +75,32 @@ class UpstreamClient:
             connect=provider.connect_timeout_seconds,
         )
 
+    async def available_models(self, name: str) -> set[str]:
+        """只读探测已配置的供应商目录，不发起模型生成，不跟随外部跳转。"""
+        provider = self.config.providers[name]
+        url, extra, extensions = await destination(provider, "/v1/models")
+        headers = {**self._headers(provider, "catalog"), **extra}
+        try:
+            response = await self.client.get(
+                url, headers=headers, extensions=extensions,
+                timeout=httpx.Timeout(15, connect=provider.connect_timeout_seconds), follow_redirects=False,
+            )
+        except httpx.TimeoutException as exc:
+            raise UpstreamError(f"{name} 模型目录请求超时，请检查上游网络", status_code=504) from exc
+        except httpx.HTTPError as exc:
+            raise UpstreamError(f"{name} 连接失败，请检查地址和网络") from exc
+        if response.status_code in (401, 403):
+            raise UpstreamError(f"{name} 上游认证或授权失败（HTTP {response.status_code}）")
+        if not response.is_success:
+            raise UpstreamError(f"{name} 模型目录返回 HTTP {response.status_code}")
+        try:
+            data = response.json()["data"]
+            if isinstance(data, list):
+                return {item["id"] for item in data if isinstance(item["id"], str)}
+        except (ValueError, KeyError, TypeError):
+            pass
+        raise UpstreamError(f"{name} 未返回有效的模型目录")
+
     # 发送非流式请求，返回上游的 JSON 响应。
     # 参数：
     #   provider_name  供应商名称（providers 的键）
@@ -90,20 +117,24 @@ class UpstreamClient:
         request_id: str,
     ) -> dict[str, Any]:
         provider = self.config.providers[provider_name]
-        url = f"{provider.base_url}{path}"
+        url, extra, extensions = await destination(provider, path)
         try:
             response = await self.client.post(
                 url,
-                headers=self._headers(provider, request_id),
+                headers={**self._headers(provider, request_id), **extra},
+                extensions=extensions, follow_redirects=False,
                 json=body,
                 timeout=self._timeout(provider),
             )
         # 超时和网络错误（连接被拒、DNS 失败、连接被重置等）通常是临时性的，标记为可重试。
         # "from exc" 保留原始异常链，日志里能看到底层原因
         except (httpx.TimeoutException, httpx.NetworkError) as exc:
-            raise UpstreamError(f"{provider_name}: {type(exc).__name__}", retryable=True) from exc
+            raise UpstreamError(
+                f"{provider_name}: {type(exc).__name__}", retryable=True,
+                reason="timeout" if isinstance(exc, httpx.TimeoutException) else "network",
+            ) from exc
         # is_error 表示状态码是 4xx 或 5xx
-        if response.is_error:
+        if not response.is_success:
             raise self._http_error(provider_name, response)
         try:
             return response.json()
@@ -125,21 +156,25 @@ class UpstreamClient:
         request_id: str,
     ) -> OpenStream:
         provider = self.config.providers[provider_name]
-        url = f"{provider.base_url}{path}"
+        url, extra, extensions = await destination(provider, path)
         # 先构造请求对象，再用 send(stream=True) 发送：这样拿到响应头后就返回，不会等待整个响应体
         request = self.client.build_request(
             "POST",
             url,
             # 流式请求的 Accept 改为 text/event-stream（SSE 的 MIME 类型）
-            headers={**self._headers(provider, request_id), "Accept": "text/event-stream"},
+            headers={**self._headers(provider, request_id), **extra, "Accept": "text/event-stream"},
+            extensions=extensions,
             json=body,
             timeout=self._timeout(provider),
         )
         try:
-            response = await self.client.send(request, stream=True)
+            response = await self.client.send(request, stream=True, follow_redirects=False)
         except (httpx.TimeoutException, httpx.NetworkError) as exc:
-            raise UpstreamError(f"{provider_name}: {type(exc).__name__}", retryable=True) from exc
-        if response.is_error:
+            raise UpstreamError(
+                f"{provider_name}: {type(exc).__name__}", retryable=True,
+                reason="timeout" if isinstance(exc, httpx.TimeoutException) else "network",
+            ) from exc
+        if not response.is_success:
             # 流式模式下响应体不会自动读取，要先 aread() 读完，_http_error 才能解析出错误详情；
             # 解析完立即 aclose() 关闭连接，防止连接泄漏、占满连接池
             await response.aread()
@@ -154,6 +189,16 @@ class UpstreamClient:
         # 状态码在配置的可重试列表中（如 429、503）才标记为可重试
         retryable = response.status_code in self.config.retry.retry_statuses
         message = f"{provider_name}: HTTP {response.status_code}"
+        # 上游认证错误可能回显密钥片段，仅返回排查建议，避免写入用量日志。
+        if response.status_code == 401:
+            provider = self.config.providers[provider_name]
+            if not provider.api_key.get_secret_value() and not provider.extra_headers:
+                hint = "网关未加载供应商密钥，请检查环境变量并重启网关"
+            else:
+                hint = "上游认证失败，请核对供应商密钥与服务地址是否匹配"
+            return UpstreamError(
+                f"{message}。{hint}", status_code=401, retryable=retryable, upstream_status=401, reason="http"
+            )
         details: Any = None
         try:
             details = response.json()
@@ -164,7 +209,14 @@ class UpstreamClient:
         # 响应体不是 JSON，或者 error 字段不是字典时，退回到保存原始文本（截断到 1000 字符，防止过大）
         except (json.JSONDecodeError, AttributeError):
             details = response.text[:1000]
+        # 上游错误正文可能含有认证回显，不将服务端凭据写入日志或返回给调用方。
+        secret = self.config.providers[provider_name].api_key.get_secret_value()
+        if secret and secret in json.dumps(details, ensure_ascii=False):
+            message, details = f"{provider_name}: HTTP {response.status_code}", None
         # 对外状态码：上游 4xx 原样透传（多半是请求本身有问题，客户端需要知道具体原因）；
         # 上游 5xx 统一映射成 502 Bad Gateway，表示是网关后面的服务出了故障
         status = response.status_code if 400 <= response.status_code < 500 else 502
-        return UpstreamError(message, status_code=status, retryable=retryable, details=details)
+        return UpstreamError(
+            message, status_code=status, retryable=retryable, details=details,
+            upstream_status=response.status_code, reason="http",
+        )
